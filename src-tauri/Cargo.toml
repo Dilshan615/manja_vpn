@@ -1,0 +1,29 @@
+[package]
+name = "manja-vpn"
+version = "1.0.0"
+description = "Futuristic Cyberpunk Sing-Box VPN Desktop Client"
+authors = ["Manja Architect"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "1.5.4", features = [] }
+
+[dependencies]
+tauri = { version = "1.8", features = [
+    "shell-sidecar",
+    "window-start-dragging",
+    "window-close",
+    "window-hide",
+    "window-maximize",
+    "window-minimize",
+    "window-show",
+    "window-unmaximize"
+] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.38", features = ["full"] }
+url = "2.5"
+base64 = "0.22"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

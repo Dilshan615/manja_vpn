@@ -1,0 +1,59 @@
+# Node & Frontend dependencies
+node_modules/
+dist/
+dist-ssr/
+package-lock.json.log
+*.local
+
+# Environment & Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+
+# Rust & Tauri Builds
+target/
+src-tauri/target/
+**/*.rs.bk
+*.pdb
+*.exp
+*.lib
+*.obj
+
+# Binaries, Libraries & Sidecars (excluded to maintain clean git history)
+*.exe
+*.dll
+*.so
+*.dylib
+*.msi
+bin/*.exe
+bin/*.dll
+bin/*.json
+src-tauri/bin/*.exe
+src-tauri/bin/*.dll
+
+# System Logs & Cache
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.system_generated/
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# Operating System & IDE Files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.sublime-project
+*.sublime-workspace

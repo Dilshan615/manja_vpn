@@ -1,0 +1,618 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+// Windows CREATE_NO_WINDOW flag to prevent terminal window popup
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum VpnState {
+    Disconnected,
+    Connecting,
+    Connected,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerInfo {
+    pub id: String,
+    pub name: String,
+    pub server: String,
+    pub port: u16,
+    pub protocol: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VpnStatus {
+    pub state: VpnState,
+    pub uptime_secs: u64,
+    pub active_server: Option<ServerInfo>,
+    pub error_message: Option<String>,
+}
+
+pub struct VpnManager {
+    child_process: Arc<Mutex<Option<Child>>>,
+    process_id: Arc<AtomicU32>,
+    state: Arc<Mutex<VpnState>>,
+    active_server: Arc<Mutex<Option<ServerInfo>>>,
+    start_time: Arc<Mutex<Option<Instant>>>,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+impl VpnManager {
+    pub fn new() -> Self {
+        Self {
+            child_process: Arc::new(Mutex::new(None)),
+            process_id: Arc::new(AtomicU32::new(0)),
+            state: Arc::new(Mutex::new(VpnState::Disconnected)),
+            active_server: Arc::new(Mutex::new(None)),
+            start_time: Arc::new(Mutex::new(None)),
+            last_error: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn get_status(&self) -> VpnStatus {
+        let state = self.state.lock().unwrap().clone();
+        let uptime_secs = if let Some(start) = *self.start_time.lock().unwrap() {
+            start.elapsed().as_secs()
+        } else {
+            0
+        };
+        let active_server = self.active_server.lock().unwrap().clone();
+        let error_message = self.last_error.lock().unwrap().clone();
+
+        VpnStatus {
+            state,
+            uptime_secs,
+            active_server,
+            error_message,
+        }
+    }
+
+    pub fn set_state(&self, app_handle: &AppHandle, new_state: VpnState) {
+        *self.state.lock().unwrap() = new_state.clone();
+        if new_state == VpnState::Connected {
+            *self.start_time.lock().unwrap() = Some(Instant::now());
+        } else if new_state == VpnState::Disconnected || new_state == VpnState::Error {
+            *self.start_time.lock().unwrap() = None;
+        }
+        let _ = app_handle.emit_all("vpn-state-changed", self.get_status());
+    }
+
+    pub fn start(
+        &self,
+        app_handle: AppHandle,
+        config_json: String,
+        server_info: ServerInfo,
+    ) -> Result<(), String> {
+        let _ = self.stop(&app_handle);
+
+        *self.last_error.lock().unwrap() = None;
+        *self.active_server.lock().unwrap() = Some(server_info.clone());
+        self.set_state(&app_handle, VpnState::Connecting);
+
+        let _ = app_handle.emit_all("vpn-log", "[Rust] `start_vpn` command invoked successfully.");
+
+        // 1. Locate sing-box binary
+        let (work_dir, sing_box_exe) = match resolve_execution_paths(&app_handle) {
+            Ok(paths) => paths,
+            Err(e) => {
+                let err_msg = format!("[Rust] Binary resolution error: {}", e);
+                let _ = app_handle.emit_all("vpn-log", &err_msg);
+                let _ = app_handle.emit_all("vpn-error", &err_msg);
+                *self.last_error.lock().unwrap() = Some(err_msg);
+                self.set_state(&app_handle, VpnState::Error);
+                return Err(e);
+            }
+        };
+
+        let exe_exists = sing_box_exe.exists();
+        let _ = app_handle.emit_all(
+            "vpn-log",
+            format!(
+                "[Rust] Binary path: {:?} (exists: {})",
+                sing_box_exe, exe_exists
+            ),
+        );
+
+        if !exe_exists {
+            let err_msg = format!("sing-box.exe not found at {:?}", sing_box_exe);
+            let _ = app_handle.emit_all("vpn-log", &err_msg);
+            let _ = app_handle.emit_all("vpn-error", &err_msg);
+            *self.last_error.lock().unwrap() = Some(err_msg.clone());
+            self.set_state(&app_handle, VpnState::Error);
+            return Err(err_msg);
+        }
+
+        // 2. Locate or copy wintun.dll
+        let wintun_src = resolve_wintun_dll(&app_handle, &work_dir);
+        let wintun_found = wintun_src.is_some();
+        let _ = app_handle.emit_all(
+            "vpn-log",
+            format!(
+                "[Rust] Checking wintun.dll next to binary (found: {:?})",
+                wintun_src
+            ),
+        );
+
+        if server_info.mode == "tun" && !wintun_found {
+            let err_msg = "TUN mode requires wintun.dll, but it could not be located in bin/ or install directory.".to_string();
+            let _ = app_handle.emit_all("vpn-log", &err_msg);
+            let _ = app_handle.emit_all("vpn-error", &err_msg);
+            *self.last_error.lock().unwrap() = Some(err_msg.clone());
+            self.set_state(&app_handle, VpnState::Error);
+            return Err(err_msg);
+        }
+
+        if let Some(ref src) = wintun_src {
+            let target_in_work = work_dir.join("wintun.dll");
+            if !target_in_work.exists() || src != &target_in_work {
+                let _ = fs::copy(src, &target_in_work);
+            }
+            if let Some(exe_dir) = sing_box_exe.parent() {
+                let target_in_exe_dir = exe_dir.join("wintun.dll");
+                if !target_in_exe_dir.exists() || src != &target_in_exe_dir {
+                    let _ = fs::copy(src, &target_in_exe_dir);
+                }
+            }
+        }
+
+        // 3. Write runtime config.json
+        let config_path = work_dir.join("config.json");
+        let _ = app_handle.emit_all(
+            "vpn-log",
+            format!("[Rust] Writing configuration to: {:?}", config_path),
+        );
+
+        if let Err(e) = fs::write(&config_path, &config_json) {
+            let err_msg = format!("Failed to write config.json to {:?}: {}", config_path, e);
+            let _ = app_handle.emit_all("vpn-log", &err_msg);
+            let _ = app_handle.emit_all("vpn-error", &err_msg);
+            *self.last_error.lock().unwrap() = Some(err_msg.clone());
+            self.set_state(&app_handle, VpnState::Error);
+            return Err(err_msg);
+        }
+
+        // 4. Pre-flight config check via sing-box check -c config.json
+        let _ = app_handle.emit_all("vpn-log", "[Rust] Running sing-box check -c config.json...");
+        let mut check_cmd = Command::new(&sing_box_exe);
+        check_cmd
+            .current_dir(&work_dir)
+            .arg("check")
+            .arg("-c")
+            .arg(&config_path);
+
+        #[cfg(windows)]
+        {
+            check_cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        match check_cmd.output() {
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let check_diag = if !stderr.trim().is_empty() {
+                    stderr.to_string()
+                } else if !stdout.trim().is_empty() {
+                    stdout.to_string()
+                } else {
+                    "OK".to_string()
+                };
+
+                let _ = app_handle.emit_all(
+                    "vpn-log",
+                    format!("[Rust] Config check output: {}", check_diag.trim()),
+                );
+
+                if !output.status.success() {
+                    let err_msg = format!("[sing-box:CONFIG_ERROR] {}", check_diag.trim());
+                    let _ = app_handle.emit_all("vpn-log", &err_msg);
+                    let _ = app_handle.emit_all("vpn-error", &err_msg);
+                    *self.last_error.lock().unwrap() = Some(err_msg.clone());
+                    self.set_state(&app_handle, VpnState::Error);
+                    return Err(err_msg);
+                }
+            }
+            Err(e) => {
+                let _ = app_handle.emit_all(
+                    "vpn-log",
+                    format!("[Rust:WARN] Could not execute config check: {}", e),
+                );
+            }
+        }
+
+        // 5. Spawn sing-box run -c config.json
+        let _ = app_handle.emit_all("vpn-log", "[Rust] Spawning sing-box run -c config.json...");
+
+        let mut cmd = Command::new(&sing_box_exe);
+        cmd.current_dir(&work_dir)
+            .arg("run")
+            .arg("-c")
+            .arg(&config_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let err_msg = format!("Failed to spawn sing-box at {:?}: {}", sing_box_exe, e);
+                let _ = app_handle.emit_all("vpn-log", &err_msg);
+                let _ = app_handle.emit_all("vpn-error", &err_msg);
+                *self.last_error.lock().unwrap() = Some(err_msg.clone());
+                self.set_state(&app_handle, VpnState::Error);
+                return Err(err_msg);
+            }
+        };
+
+        let pid = child.id();
+        self.process_id.store(pid, Ordering::SeqCst);
+        let _ = app_handle.emit_all(
+            "vpn-log",
+            format!("[Rust] sing-box.exe started with PID: {}", pid),
+        );
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        *self.child_process.lock().unwrap() = Some(child);
+
+        // Background thread for stdout
+        let app_handle_out = app_handle.clone();
+        if let Some(stdout) = stdout {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().flatten() {
+                    let _ = app_handle_out.emit_all("vpn-log", format!("[sing-box] {}", line));
+                }
+            });
+        }
+
+        // Background thread for stderr
+        let app_handle_err = app_handle.clone();
+        if let Some(stderr) = stderr {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().flatten() {
+                    let _ = app_handle_err.emit_all("vpn-log", format!("[sing-box:ERR] {}", line));
+                }
+            });
+        }
+
+        // 6. Active 10-Second Hard Timeout and Port Probe
+        let app_handle_monitor = app_handle.clone();
+        let state_clone = self.state.clone();
+        let start_time_clone = self.start_time.clone();
+        let last_error_clone = self.last_error.clone();
+        let child_arc = self.child_process.clone();
+        let mode_clone = server_info.mode.clone();
+        let process_id_clone = self.process_id.clone();
+
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut connected = false;
+
+            while start.elapsed() < Duration::from_secs(10) {
+                // Check if process terminated prematurely
+                {
+                    let mut guard = child_arc.lock().unwrap();
+                    if let Some(child) = guard.as_mut() {
+                        if let Ok(Some(status)) = child.try_wait() {
+                            let err_msg = format!("sing-box core process exited with {}", status);
+                            let _ = app_handle_monitor.emit_all("vpn-log", format!("[Rust:FATAL] {}", err_msg));
+                            let _ = app_handle_monitor.emit_all("vpn-error", &err_msg);
+                            let mut st = state_clone.lock().unwrap();
+                            *st = VpnState::Error;
+                            *last_error_clone.lock().unwrap() = Some(err_msg);
+                            let _ = app_handle_monitor.emit_all("vpn-state-changed", ());
+                            return;
+                        }
+                    }
+                }
+
+                // Check listening socket on 127.0.0.1:9090 (Clash API) or 127.0.0.1:2080 (Proxy)
+                let clash_probe = TcpStream::connect_timeout(
+                    &"127.0.0.1:9090".parse().unwrap(),
+                    Duration::from_millis(150),
+                );
+                let proxy_probe = TcpStream::connect_timeout(
+                    &"127.0.0.1:2080".parse().unwrap(),
+                    Duration::from_millis(150),
+                );
+
+                if clash_probe.is_ok() || proxy_probe.is_ok() {
+                    connected = true;
+                    let _ = app_handle_monitor.emit_all(
+                        "vpn-log",
+                        "[Rust] Gateway port probe succeeded! Tunnel is active and listening.",
+                    );
+                    break;
+                }
+
+                std::thread::sleep(Duration::from_millis(300));
+            }
+
+            if connected {
+                #[cfg(windows)]
+                if mode_clone == "system_proxy" {
+                    let _ = app_handle_monitor.emit_all(
+                        "vpn-log",
+                        "[Rust] Enabling Windows Internet Settings System Proxy on 127.0.0.1:2080",
+                    );
+                    set_windows_system_proxy(true, "127.0.0.1:2080");
+                }
+
+                let mut st = state_clone.lock().unwrap();
+                if *st == VpnState::Connecting {
+                    *st = VpnState::Connected;
+                    *start_time_clone.lock().unwrap() = Some(Instant::now());
+                    let _ = app_handle_monitor.emit_all("vpn-state-changed", ());
+                }
+            } else {
+                let err_msg = "Timeout (10s) waiting for sing-box ports (127.0.0.1:9090 / 2080) to respond.".to_string();
+                let _ = app_handle_monitor.emit_all("vpn-log", format!("[Rust:TIMEOUT] {}", err_msg));
+                let _ = app_handle_monitor.emit_all("vpn-error", &err_msg);
+
+                let pid = process_id_clone.swap(0, Ordering::SeqCst);
+                let mut guard = child_arc.lock().unwrap();
+                if let Some(mut child) = guard.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+
+                #[cfg(windows)]
+                if pid > 0 {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/PID", &pid.to_string()])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output();
+                }
+
+                let mut st = state_clone.lock().unwrap();
+                *st = VpnState::Error;
+                *last_error_clone.lock().unwrap() = Some(err_msg);
+                let _ = app_handle_monitor.emit_all("vpn-state-changed", ());
+            }
+        });
+
+        Ok(())
+    }
+
+    pub fn stop(&self, app_handle: &AppHandle) -> Result<(), String> {
+        #[cfg(windows)]
+        set_windows_system_proxy(false, "");
+
+        let mut child_guard = self.child_process.lock().unwrap();
+        let pid = self.process_id.swap(0, Ordering::SeqCst);
+
+        if let Some(mut child) = child_guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        #[cfg(windows)]
+        if pid > 0 {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/PID", &pid.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+
+        #[cfg(not(windows))]
+        if pid > 0 {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+        }
+
+        self.set_state(app_handle, VpnState::Disconnected);
+        let _ = app_handle.emit_all("vpn-log", "[System] VPN tunnel closed and terminated gracefully.");
+        Ok(())
+    }
+
+    pub fn kill_all_on_exit(&self) {
+        #[cfg(windows)]
+        set_windows_system_proxy(false, "");
+
+        let pid = self.process_id.swap(0, Ordering::SeqCst);
+        let mut child_guard = self.child_process.lock().unwrap();
+        if let Some(mut child) = child_guard.take() {
+            let _ = child.kill();
+        }
+
+        #[cfg(windows)]
+        {
+            if pid > 0 {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
+            let _ = Command::new("taskkill")
+                .args(["/F", "/IM", "sing-box.exe"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+    }
+}
+
+/// Configures or resets the Windows System Proxy via Windows registry keys
+#[cfg(windows)]
+pub fn set_windows_system_proxy(enable: bool, server: &str) {
+    let key_path = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    if enable {
+        let enable_val = "1";
+        let _ = Command::new("reg")
+            .args(["add", key_path, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", enable_val, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        let _ = Command::new("reg")
+            .args(["add", key_path, "/v", "ProxyServer", "/t", "REG_SZ", "/d", server, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        let bypass_str = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
+        let _ = Command::new("reg")
+            .args(["add", key_path, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", bypass_str, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    } else {
+        let _ = Command::new("reg")
+            .args(["add", key_path, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+}
+
+/// Resolves working execution directory and target sing-box executable for both dev and release builds.
+fn resolve_execution_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
+    // 1. Next to current running executable
+    if let Ok(curr_exe) = std::env::current_exe() {
+        if let Some(exe_dir) = curr_exe.parent() {
+            let direct = exe_dir.join("sing-box.exe");
+            if direct.exists() {
+                return Ok((exe_dir.to_path_buf(), direct));
+            }
+
+            let sidecar_name = format!("sing-box-{}.exe", current_target_triple());
+            let sidecar_file = exe_dir.join(&sidecar_name);
+            if sidecar_file.exists() {
+                return Ok((exe_dir.to_path_buf(), sidecar_file));
+            }
+
+            let sub_bin = exe_dir.join("bin").join("sing-box.exe");
+            if sub_bin.exists() {
+                return Ok((exe_dir.join("bin"), sub_bin));
+            }
+
+            let sub_sidecar = exe_dir.join("bin").join(&sidecar_name);
+            if sub_sidecar.exists() {
+                return Ok((exe_dir.join("bin"), sub_sidecar));
+            }
+        }
+    }
+
+    // 2. Project root bin/sing-box.exe (when running from root)
+    let dev_bin_exe = PathBuf::from("bin/sing-box.exe");
+    if dev_bin_exe.exists() {
+        return Ok((PathBuf::from("bin"), dev_bin_exe));
+    }
+
+    // 3. src-tauri/bin/sing-box.exe
+    let src_tauri_bin = PathBuf::from("src-tauri/bin/sing-box.exe");
+    if src_tauri_bin.exists() {
+        return Ok((PathBuf::from("src-tauri/bin"), src_tauri_bin));
+    }
+
+    // 4. In parent bin/sing-box.exe (when current dir is src-tauri)
+    let parent_bin = PathBuf::from("../bin/sing-box.exe");
+    if parent_bin.exists() {
+        return Ok((PathBuf::from("../bin"), parent_bin));
+    }
+
+    // 5. Tauri resource resolver
+    if let Some(res_path) = app.path_resolver().resolve_resource("bin/sing-box.exe") {
+        if res_path.exists() {
+            if let Some(parent) = res_path.parent() {
+                return Ok((parent.to_path_buf(), res_path));
+            }
+        }
+    }
+
+    let dev_root = PathBuf::from("sing-box.exe");
+    if dev_root.exists() {
+        return Ok((PathBuf::from("."), dev_root));
+    }
+
+    Err("Could not locate sing-box executable in install or dev directories.".into())
+}
+
+fn resolve_wintun_dll(app: &AppHandle, work_dir: &Path) -> Option<PathBuf> {
+    // 1. In working directory
+    let direct = work_dir.join("wintun.dll");
+    if direct.exists() {
+        return Some(direct);
+    }
+
+    // 2. Next to main application executable
+    if let Ok(curr) = std::env::current_exe() {
+        if let Some(parent) = curr.parent() {
+            let cand = parent.join("wintun.dll");
+            if cand.exists() {
+                return Some(cand);
+            }
+            let cand_bin = parent.join("bin").join("wintun.dll");
+            if cand_bin.exists() {
+                return Some(cand_bin);
+            }
+        }
+    }
+
+    // 3. In project root bin
+    let root_wintun = PathBuf::from("bin/wintun.dll");
+    if root_wintun.exists() {
+        return Some(root_wintun);
+    }
+
+    let src_tauri_wintun = PathBuf::from("src-tauri/bin/wintun.dll");
+    if src_tauri_wintun.exists() {
+        return Some(src_tauri_wintun);
+    }
+
+    let parent_wintun = PathBuf::from("../bin/wintun.dll");
+    if parent_wintun.exists() {
+        return Some(parent_wintun);
+    }
+
+    // 4. In app resource resolver
+    if let Some(res) = app.path_resolver().resolve_resource("bin/wintun.dll") {
+        if res.exists() {
+            return Some(res);
+        }
+    }
+
+    None
+}
+
+fn current_target_triple() -> &'static str {
+    "x86_64-pc-windows-msvc"
+}
+
+pub fn ping_address(host: &str, port: u16, timeout_ms: u64) -> Result<u64, String> {
+    let addrs_iter = format!("{}:{}", host, port);
+    let start = Instant::now();
+
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<SocketAddr> = match addrs_iter.to_socket_addrs() {
+        Ok(iter) => iter.collect(),
+        Err(e) => return Err(format!("DNS resolution failed: {}", e)),
+    };
+
+    if addrs.is_empty() {
+        return Err("No IP addresses found for host".into());
+    }
+
+    let target = addrs[0];
+    match TcpStream::connect_timeout(&target, Duration::from_millis(timeout_ms)) {
+        Ok(_) => {
+            let elapsed = start.elapsed().as_millis() as u64;
+            Ok(elapsed)
+        }
+        Err(e) => Err(format!("Connection timeout or error: {}", e)),
+    }
+}
