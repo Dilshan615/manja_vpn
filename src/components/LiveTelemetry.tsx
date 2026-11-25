@@ -9,31 +9,33 @@ interface LiveTelemetryProps {
 }
 
 export const LiveTelemetry: React.FC<LiveTelemetryProps> = ({
-  uploadSpeed,
-  downloadSpeed,
-  history,
+  uploadSpeed = 0,
+  downloadSpeed = 0,
+  history = [],
 }) => {
+  const safeHistory = Array.isArray(history) ? history : [];
   const formatSpeed = (kbps: number) => {
-    if (kbps >= 1024) {
-      return `${(kbps / 1024).toFixed(1)} MB/s`;
+    const val = typeof kbps === 'number' && !isNaN(kbps) && kbps > 0 ? kbps : 0;
+    if (val >= 1024) {
+      return `${(val / 1024).toFixed(1)} MB/s`;
     }
-    return `${Math.round(kbps)} KB/s`;
+    return `${Math.round(val)} KB/s`;
   };
 
   // Sparkline coordinates generation
-  const maxRate = Math.max(10, ...history.map((h) => Math.max(h.upload, h.download)));
+  const maxRate = Math.max(10, ...safeHistory.map((h) => Math.max(h?.upload || 0, h?.download || 0)));
   const width = 280;
   const height = 48;
 
-  const pointsDown = history.map((point, index) => {
-    const x = (index / Math.max(1, history.length - 1)) * width;
-    const y = height - (point.download / maxRate) * (height - 6) - 3;
+  const pointsDown = safeHistory.map((point, index) => {
+    const x = (index / Math.max(1, safeHistory.length - 1)) * width;
+    const y = height - ((point?.download || 0) / maxRate) * (height - 6) - 3;
     return `${x},${y}`;
   }).join(' ');
 
-  const pointsUp = history.map((point, index) => {
-    const x = (index / Math.max(1, history.length - 1)) * width;
-    const y = height - (point.upload / maxRate) * (height - 6) - 3;
+  const pointsUp = safeHistory.map((point, index) => {
+    const x = (index / Math.max(1, safeHistory.length - 1)) * width;
+    const y = height - ((point?.upload || 0) / maxRate) * (height - 6) - 3;
     return `${x},${y}`;
   }).join(' ');
 

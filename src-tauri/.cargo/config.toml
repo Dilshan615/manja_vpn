@@ -3,4 +3,3 @@ protocol = "sparse"
 
 [net]
 retry = 5
-timeout = 30

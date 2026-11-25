@@ -5,6 +5,33 @@
 
 mod vpn;
 
+#[cfg(windows)]
+#[link(name = "api-ms-win-core-synch-l1-2-0", kind = "raw-dylib")]
+extern "system" {
+    fn WaitOnAddress(
+        address: *const std::ffi::c_void,
+        compare_address: *const std::ffi::c_void,
+        address_size: usize,
+        dw_milliseconds: u32,
+    ) -> i32;
+    fn WakeByAddressSingle(address: *const std::ffi::c_void);
+    fn WakeByAddressAll(address: *const std::ffi::c_void);
+}
+
+#[cfg(windows)]
+#[used]
+static _FORCE_WIN_SYNCH_RAW_DYLIB: [unsafe extern "system" fn(*const std::ffi::c_void); 2] =
+    [WakeByAddressSingle, WakeByAddressAll];
+
+#[cfg(windows)]
+#[used]
+static _FORCE_WIN_WAIT_RAW_DYLIB: unsafe extern "system" fn(
+    *const std::ffi::c_void,
+    *const std::ffi::c_void,
+    usize,
+    u32,
+) -> i32 = WaitOnAddress;
+
 use std::sync::Arc;
 use tauri::{
     CustomMenuItem, Manager, RunEvent, State, SystemTray, SystemTrayEvent, SystemTrayMenu,
@@ -43,6 +70,15 @@ async fn ping_server(address: String, port: u16) -> Result<u64, String> {
         .map_err(|e| e.to_string())?
 }
 
+fn crash_log_path() -> std::path::PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join("crash_log.txt");
+        }
+    }
+    std::path::PathBuf::from("crash_log.txt")
+}
+
 fn create_system_tray() -> SystemTray {
     let open = CustomMenuItem::new("open".to_string(), "Open Manja VPN");
     let toggle = CustomMenuItem::new("toggle".to_string(), "Connect / Disconnect");
@@ -59,7 +95,7 @@ fn create_system_tray() -> SystemTray {
 }
 
 fn main() {
-    // 1. Crash Hook: Catch any panic in Rust and dump to crash_log.txt
+    // 1. Crash Hook: Catch any panic in Rust and dump next to executable
     std::panic::set_hook(Box::new(|panic_info| {
         let location = panic_info
             .location()
@@ -78,15 +114,18 @@ fn main() {
             location,
             payload
         );
-        let _ = std::fs::write("crash_log.txt", &log);
+        let _ = std::fs::write(crash_log_path(), &log);
         eprintln!("{}", log);
     }));
 
-    // 2. Prevent Windows WebView2 GPU / Composition crashes on clicks
-    std::env::set_var(
-        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        "--disable-gpu-compositing --disable-features=RendererCodeIntegrity"
-    );
+    // 2. Give WebView2 a dedicated writable User Data Folder in %LOCALAPPDATA%
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let wv2_dir = std::path::PathBuf::from(local_app_data)
+            .join("ManjaVPN")
+            .join("EBWebView");
+        let _ = std::fs::create_dir_all(&wv2_dir);
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", wv2_dir);
+    }
 
     let vpn_manager = Arc::new(VpnManager::new());
     let vpn_for_exit = vpn_manager.clone();
@@ -145,7 +184,7 @@ fn main() {
         Ok(app) => app,
         Err(e) => {
             let msg = format!("Critical Error initializing Tauri: {}", e);
-            let _ = std::fs::write("crash_log.txt", &msg);
+            let _ = std::fs::write(crash_log_path(), &msg);
             eprintln!("{}", msg);
             return;
         }
@@ -153,7 +192,6 @@ fn main() {
 
     app.run(move |_app_handle, event| {
         if let RunEvent::Exit = event {
-            // Guarantee child process is terminated when app exits
             vpn_for_exit.kill_all_on_exit();
         }
     });

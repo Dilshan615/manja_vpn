@@ -63,7 +63,11 @@ export function useVpnStorage() {
   const [profiles, setProfiles] = useState<VpnProfile[]>(() => {
     try {
       const saved = localStorage.getItem('manja_vpn_profiles');
-      return saved ? JSON.parse(saved) : DEFAULT_PROFILES;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return DEFAULT_PROFILES;
     } catch {
       return DEFAULT_PROFILES;
     }
@@ -125,7 +129,11 @@ export function useVpnStorage() {
   const [history, setHistory] = useState<DataSessionRecord[]>(() => {
     try {
       const saved = localStorage.getItem('manja_vpn_history');
-      return saved ? JSON.parse(saved) : [];
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
     } catch {
       return [];
     }

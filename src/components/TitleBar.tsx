@@ -74,8 +74,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({ status, mode }) => {
     }
   };
 
-  const isConnected = status.state === 'Connected';
-  const isConnecting = status.state === 'Connecting';
+  const stateStr = status?.state || 'Disconnected';
+  const isConnected = stateStr === 'Connected';
+  const isConnecting = stateStr === 'Connecting';
+  const safeMode = (mode || 'system_proxy').toUpperCase();
 
   return (
     <div className="h-11 w-full bg-[#07090E] border-b border-cyan-500/15 flex items-center justify-between px-3 select-none z-50 fixed top-0 left-0">
@@ -93,7 +95,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ status, mode }) => {
               MANJA // VPN
             </span>
             <span className="text-[9px] font-mono tracking-wider text-slate-400 uppercase px-1.5 py-0.5 rounded bg-black/40 border border-white/5">
-              {mode.toUpperCase()}
+              {safeMode}
             </span>
           </div>
         </div>
@@ -110,7 +112,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ status, mode }) => {
             }`}
           />
           <span className="text-slate-300">
-            {status.active_server ? status.active_server.name : 'NO GATEWAY SELECTED'}
+            {status?.active_server ? status.active_server.name : 'NO GATEWAY SELECTED'}
           </span>
         </div>
       </div>

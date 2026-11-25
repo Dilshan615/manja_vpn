@@ -69,14 +69,14 @@ impl VpnManager {
     }
 
     pub fn get_status(&self) -> VpnStatus {
-        let state = self.state.lock().unwrap().clone();
-        let uptime_secs = if let Some(start) = *self.start_time.lock().unwrap() {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let uptime_secs = if let Some(start) = *self.start_time.lock().unwrap_or_else(|e| e.into_inner()) {
             start.elapsed().as_secs()
         } else {
             0
         };
-        let active_server = self.active_server.lock().unwrap().clone();
-        let error_message = self.last_error.lock().unwrap().clone();
+        let active_server = self.active_server.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let error_message = self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
         VpnStatus {
             state,
@@ -87,11 +87,11 @@ impl VpnManager {
     }
 
     pub fn set_state(&self, app_handle: &AppHandle, new_state: VpnState) {
-        *self.state.lock().unwrap() = new_state.clone();
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = new_state.clone();
         if new_state == VpnState::Connected {
-            *self.start_time.lock().unwrap() = Some(Instant::now());
+            *self.start_time.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         } else if new_state == VpnState::Disconnected || new_state == VpnState::Error {
-            *self.start_time.lock().unwrap() = None;
+            *self.start_time.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         let _ = app_handle.emit_all("vpn-state-changed", self.get_status());
     }
@@ -106,10 +106,10 @@ impl VpnManager {
 
         let ks = server_info.kill_switch.unwrap_or(false);
         self.kill_switch_enabled.store(ks, Ordering::SeqCst);
-        *self.server_host.lock().unwrap() = server_info.server.clone();
+        *self.server_host.lock().unwrap_or_else(|e| e.into_inner()) = server_info.server.clone();
 
-        *self.last_error.lock().unwrap() = None;
-        *self.active_server.lock().unwrap() = Some(server_info.clone());
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.active_server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server_info.clone());
         self.set_state(&app_handle, VpnState::Connecting);
 
         let _ = app_handle.emit_all("vpn-log", "[Rust] `start_vpn` command invoked successfully.");
@@ -121,7 +121,7 @@ impl VpnManager {
                 let err_msg = format!("[Rust] Binary resolution error: {}", e);
                 let _ = app_handle.emit_all("vpn-log", &err_msg);
                 let _ = app_handle.emit_all("vpn-error", &err_msg);
-                *self.last_error.lock().unwrap() = Some(err_msg);
+                *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg);
                 self.set_state(&app_handle, VpnState::Error);
                 return Err(e);
             }
@@ -140,7 +140,7 @@ impl VpnManager {
             let err_msg = format!("sing-box.exe not found at {:?}", sing_box_exe);
             let _ = app_handle.emit_all("vpn-log", &err_msg);
             let _ = app_handle.emit_all("vpn-error", &err_msg);
-            *self.last_error.lock().unwrap() = Some(err_msg.clone());
+            *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
             self.set_state(&app_handle, VpnState::Error);
             return Err(err_msg);
         }
@@ -160,7 +160,7 @@ impl VpnManager {
             let err_msg = "TUN mode requires wintun.dll, but it could not be located in bin/ or install directory.".to_string();
             let _ = app_handle.emit_all("vpn-log", &err_msg);
             let _ = app_handle.emit_all("vpn-error", &err_msg);
-            *self.last_error.lock().unwrap() = Some(err_msg.clone());
+            *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
             self.set_state(&app_handle, VpnState::Error);
             return Err(err_msg);
         }
@@ -178,18 +178,21 @@ impl VpnManager {
             }
         }
 
-        // 3. Write runtime config.json
+        // 3. Prepare Cloudflare WARP credentials if WARP endpoint is enabled, then write runtime config.json
+        let (final_config_json, needs_bg_warp_reg) =
+            prepare_warp_in_config(&app_handle, &work_dir, &sing_box_exe, &config_json);
+
         let config_path = work_dir.join("config.json");
         let _ = app_handle.emit_all(
             "vpn-log",
             format!("[Rust] Writing configuration to: {:?}", config_path),
         );
 
-        if let Err(e) = fs::write(&config_path, &config_json) {
+        if let Err(e) = fs::write(&config_path, &final_config_json) {
             let err_msg = format!("Failed to write config.json to {:?}: {}", config_path, e);
             let _ = app_handle.emit_all("vpn-log", &err_msg);
             let _ = app_handle.emit_all("vpn-error", &err_msg);
-            *self.last_error.lock().unwrap() = Some(err_msg.clone());
+            *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
             self.set_state(&app_handle, VpnState::Error);
             return Err(err_msg);
         }
@@ -229,7 +232,7 @@ impl VpnManager {
                     let err_msg = format!("[sing-box:CONFIG_ERROR] {}", check_diag.trim());
                     let _ = app_handle.emit_all("vpn-log", &err_msg);
                     let _ = app_handle.emit_all("vpn-error", &err_msg);
-                    *self.last_error.lock().unwrap() = Some(err_msg.clone());
+                    *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
                     self.set_state(&app_handle, VpnState::Error);
                     return Err(err_msg);
                 }
@@ -264,7 +267,7 @@ impl VpnManager {
                 let err_msg = format!("Failed to spawn sing-box at {:?}: {}", sing_box_exe, e);
                 let _ = app_handle.emit_all("vpn-log", &err_msg);
                 let _ = app_handle.emit_all("vpn-error", &err_msg);
-                *self.last_error.lock().unwrap() = Some(err_msg.clone());
+                *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
                 self.set_state(&app_handle, VpnState::Error);
                 return Err(err_msg);
             }
@@ -280,7 +283,7 @@ impl VpnManager {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        *self.child_process.lock().unwrap() = Some(child);
+        *self.child_process.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
 
         // Background thread for stdout
         let app_handle_out = app_handle.clone();
@@ -309,20 +312,47 @@ impl VpnManager {
         let state_clone = self.state.clone();
         let start_time_clone = self.start_time.clone();
         let last_error_clone = self.last_error.clone();
+        let active_server_clone = self.active_server.clone();
         let child_arc = self.child_process.clone();
         let mode_clone = server_info.mode.clone();
         let process_id_clone = self.process_id.clone();
         let kill_switch_clone = self.kill_switch_enabled.clone();
         let server_host_clone = self.server_host.clone();
+        let work_dir_bg = work_dir.clone();
+        let sing_box_bg = sing_box_exe.clone();
 
         std::thread::spawn(move || {
             let start = Instant::now();
             let mut connected = false;
 
+            let emit_status = |app: &AppHandle,
+                               st_arc: &Arc<Mutex<VpnState>>,
+                               tm_arc: &Arc<Mutex<Option<Instant>>>,
+                               srv_arc: &Arc<Mutex<Option<ServerInfo>>>,
+                               err_arc: &Arc<Mutex<Option<String>>>| {
+                let state = st_arc.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let uptime_secs = tm_arc
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .map(|t| t.elapsed().as_secs())
+                    .unwrap_or(0);
+                let active_server = srv_arc.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let error_message = err_arc.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let _ = app.emit_all(
+                    "vpn-state-changed",
+                    VpnStatus {
+                        state,
+                        uptime_secs,
+                        active_server,
+                        error_message,
+                    },
+                );
+            };
+
             while start.elapsed() < Duration::from_secs(10) {
                 // Check if process terminated prematurely
                 {
-                    let mut guard = child_arc.lock().unwrap();
+                    let mut guard = child_arc.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(child) = guard.as_mut() {
                         if let Ok(Some(status)) = child.try_wait() {
                             let err_msg = format!("sing-box core process exited with {}", status);
@@ -331,7 +361,7 @@ impl VpnManager {
 
                             #[cfg(windows)]
                             if kill_switch_clone.load(Ordering::SeqCst) {
-                                let host = server_host_clone.lock().unwrap().clone();
+                                let host = server_host_clone.lock().unwrap_or_else(|e| e.into_inner()).clone();
                                 set_windows_kill_switch(true, &host);
                                 let _ = app_handle_monitor.emit_all(
                                     "vpn-log",
@@ -339,24 +369,22 @@ impl VpnManager {
                                 );
                             }
 
-                            let mut st = state_clone.lock().unwrap();
-                            *st = VpnState::Error;
-                            *last_error_clone.lock().unwrap() = Some(err_msg);
-                            let _ = app_handle_monitor.emit_all("vpn-state-changed", ());
+                            {
+                                let mut st = state_clone.lock().unwrap_or_else(|e| e.into_inner());
+                                *st = VpnState::Error;
+                            }
+                            *last_error_clone.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg);
+                            emit_status(&app_handle_monitor, &state_clone, &start_time_clone, &active_server_clone, &last_error_clone);
                             return;
                         }
                     }
                 }
 
                 // Check listening socket on 127.0.0.1:9090 (Clash API) or 127.0.0.1:2080 (Proxy)
-                let clash_probe = TcpStream::connect_timeout(
-                    &"127.0.0.1:9090".parse().unwrap(),
-                    Duration::from_millis(150),
-                );
-                let proxy_probe = TcpStream::connect_timeout(
-                    &"127.0.0.1:2080".parse().unwrap(),
-                    Duration::from_millis(150),
-                );
+                let clash_addr = SocketAddr::from(([127, 0, 0, 1], 9090));
+                let proxy_addr = SocketAddr::from(([127, 0, 0, 1], 2080));
+                let clash_probe = TcpStream::connect_timeout(&clash_addr, Duration::from_millis(150));
+                let proxy_probe = TcpStream::connect_timeout(&proxy_addr, Duration::from_millis(150));
 
                 if clash_probe.is_ok() || proxy_probe.is_ok() {
                     connected = true;
@@ -406,11 +434,36 @@ impl VpnManager {
                     }
                 }
 
-                let mut st = state_clone.lock().unwrap();
-                if *st == VpnState::Connecting {
-                    *st = VpnState::Connected;
-                    *start_time_clone.lock().unwrap() = Some(Instant::now());
-                    let _ = app_handle_monitor.emit_all("vpn-state-changed", ());
+                let transitioned = {
+                    let mut st = state_clone.lock().unwrap_or_else(|e| e.into_inner());
+                    if *st == VpnState::Connecting {
+                        *st = VpnState::Connected;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if transitioned {
+                    *start_time_clone.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                    emit_status(&app_handle_monitor, &state_clone, &start_time_clone, &active_server_clone, &last_error_clone);
+                }
+
+                if needs_bg_warp_reg {
+                    let app_warp = app_handle_monitor.clone();
+                    std::thread::spawn(move || {
+                        if let Ok((priv_key, v4_addr)) =
+                            register_warp_account(&work_dir_bg, &sing_box_bg, Some("http://127.0.0.1:2080"))
+                        {
+                            let _ = app_warp.emit_all(
+                                "vpn-log",
+                                format!(
+                                    "[Rust:WARP] Provisioned Cloudflare WARP account ({}) via tunnel for chained sessions.",
+                                    v4_addr
+                                ),
+                            );
+                            let _ = priv_key;
+                        }
+                    });
                 }
             } else {
                 let err_msg = "Timeout (10s) waiting for sing-box ports (127.0.0.1:9090 / 2080) to respond.".to_string();
@@ -418,7 +471,7 @@ impl VpnManager {
                 let _ = app_handle_monitor.emit_all("vpn-error", &err_msg);
 
                 let pid = process_id_clone.swap(0, Ordering::SeqCst);
-                let mut guard = child_arc.lock().unwrap();
+                let mut guard = child_arc.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(mut child) = guard.take() {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -432,10 +485,12 @@ impl VpnManager {
                         .output();
                 }
 
-                let mut st = state_clone.lock().unwrap();
-                *st = VpnState::Error;
-                *last_error_clone.lock().unwrap() = Some(err_msg);
-                let _ = app_handle_monitor.emit_all("vpn-state-changed", ());
+                {
+                    let mut st = state_clone.lock().unwrap_or_else(|e| e.into_inner());
+                    *st = VpnState::Error;
+                }
+                *last_error_clone.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg);
+                emit_status(&app_handle_monitor, &state_clone, &start_time_clone, &active_server_clone, &last_error_clone);
             }
         });
 
@@ -449,7 +504,7 @@ impl VpnManager {
         #[cfg(windows)]
         set_windows_kill_switch(false, "");
 
-        let mut child_guard = self.child_process.lock().unwrap();
+        let mut child_guard = self.child_process.lock().unwrap_or_else(|e| e.into_inner());
         let pid = self.process_id.swap(0, Ordering::SeqCst);
 
         if let Some(mut child) = child_guard.take() {
@@ -483,7 +538,7 @@ impl VpnManager {
         set_windows_kill_switch(false, "");
 
         let pid = self.process_id.swap(0, Ordering::SeqCst);
-        let mut child_guard = self.child_process.lock().unwrap();
+        let mut child_guard = self.child_process.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut child) = child_guard.take() {
             let _ = child.kill();
         }
@@ -808,5 +863,169 @@ pub fn ping_address(host: &str, port: u16, timeout_ms: u64) -> Result<u64, Strin
             Ok(elapsed)
         }
         Err(e) => Err(format!("Connection timeout or error: {}", e)),
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WarpAccountCache {
+    private_key: String,
+    v4_cidr: String,
+}
+
+fn warp_cache_path(work_dir: &Path) -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let dir = PathBuf::from(local_app_data).join("ManjaVPN");
+        let _ = fs::create_dir_all(&dir);
+        return dir.join("warp_account.json");
+    }
+    work_dir.join("warp_account.json")
+}
+
+fn register_warp_account(
+    work_dir: &Path,
+    sing_box_exe: &Path,
+    proxy_url: Option<&str>,
+) -> Result<(String, String), String> {
+    let cache_file = warp_cache_path(work_dir);
+    if let Ok(raw) = fs::read_to_string(&cache_file) {
+        if let Ok(cached) = serde_json::from_str::<WarpAccountCache>(&raw) {
+            if !cached.private_key.is_empty()
+                && cached.private_key != "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            {
+                return Ok((cached.private_key, cached.v4_cidr));
+            }
+        }
+    }
+
+    let mut key_cmd = Command::new(sing_box_exe);
+    key_cmd.args(["generate", "wg-keypair"]);
+    #[cfg(windows)]
+    key_cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let key_out = key_cmd
+        .output()
+        .map_err(|e| format!("wg-keypair error: {}", e))?;
+    let key_text = String::from_utf8_lossy(&key_out.stdout);
+    let mut priv_key = String::new();
+    let mut pub_key = String::new();
+    for line in key_text.lines() {
+        if let Some(rest) = line.strip_prefix("PrivateKey:") {
+            priv_key = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("PublicKey:") {
+            pub_key = rest.trim().to_string();
+        }
+    }
+    if priv_key.is_empty() || pub_key.is_empty() {
+        return Err("Failed to parse generated WireGuard keypair".into());
+    }
+
+    let body = serde_json::json!({
+        "key": pub_key,
+        "install_id": "",
+        "warp_enabled": true,
+        "tos": "2024-01-01T00:00:00.000Z",
+        "type": "PC",
+        "locale": "en_US"
+    })
+    .to_string();
+
+    let mut curl_cmd = Command::new("curl.exe");
+    curl_cmd.args([
+        "--max-time",
+        "5",
+        "-s",
+        "-H",
+        "Content-Type: application/json",
+        "-H",
+        "CF-Client-Version: a-6.11-2223",
+    ]);
+    if let Some(px) = proxy_url {
+        curl_cmd.args(["-x", px]);
+    }
+    curl_cmd.args(["-d", &body, "https://api.cloudflareclient.com/v0a2158/reg"]);
+    #[cfg(windows)]
+    curl_cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let reg_out = curl_cmd
+        .output()
+        .map_err(|e| format!("curl error: {}", e))?;
+    let reg_val: serde_json::Value = serde_json::from_slice(&reg_out.stdout)
+        .map_err(|e| format!("WARP JSON parse error: {}", e))?;
+
+    let v4_raw = reg_val
+        .pointer("/config/interface/addresses/v4")
+        .or_else(|| reg_val.pointer("/result/config/interface/addresses/v4"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "WARP registration response missing v4 address".to_string())?;
+
+    let v4_cidr = if v4_raw.contains('/') {
+        v4_raw.to_string()
+    } else {
+        format!("{}/32", v4_raw)
+    };
+
+    let cache = WarpAccountCache {
+        private_key: priv_key.clone(),
+        v4_cidr: v4_cidr.clone(),
+    };
+    if let Ok(serialized) = serde_json::to_string_pretty(&cache) {
+        let _ = fs::write(&cache_file, serialized);
+    }
+
+    Ok((priv_key, v4_cidr))
+}
+
+/// Ensures placeholder WARP WireGuard keys are replaced with a real registered WARP keypair,
+/// or falls back cleanly to the main VLESS outbound so Google/Gemini traffic is never blackholed.
+fn prepare_warp_in_config(
+    app_handle: &AppHandle,
+    work_dir: &Path,
+    sing_box_exe: &Path,
+    config_json: &str,
+) -> (String, bool) {
+    if !config_json.contains("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=") {
+        return (config_json.to_string(), false);
+    }
+
+    match register_warp_account(work_dir, sing_box_exe, None) {
+        Ok((priv_key, v4_cidr)) => {
+            let _ = app_handle.emit_all(
+                "vpn-log",
+                format!(
+                    "[Rust:WARP] Active Cloudflare WARP WireGuard identity ready ({}).",
+                    v4_cidr
+                ),
+            );
+            let updated = config_json
+                .replace("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", &priv_key)
+                .replace("172.16.0.2/32", &v4_cidr);
+            (updated, false)
+        }
+        Err(_) => {
+            let _ = app_handle.emit_all(
+                "vpn-log",
+                "[Rust:WARP] Direct WARP registration blocked on ISP; routing Gemini/Google via primary VLESS outbound and registering WARP through tunnel.",
+            );
+            if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(config_json) {
+                if let Some(obj) = parsed.as_object_mut() {
+                    obj.remove("endpoints");
+                    if let Some(rules) = obj
+                        .get_mut("route")
+                        .and_then(|r| r.get_mut("rules"))
+                        .and_then(|r| r.as_array_mut())
+                    {
+                        for rule in rules {
+                            if rule.get("outbound").and_then(|v| v.as_str()) == Some("warp-ep") {
+                                rule["outbound"] = serde_json::Value::String("proxy".to_string());
+                            }
+                        }
+                    }
+                }
+                if let Ok(rewritten) = serde_json::to_string_pretty(&parsed) {
+                    return (rewritten, true);
+                }
+            }
+            (config_json.to_string(), true)
+        }
     }
 }

@@ -21,15 +21,17 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
   onToggleIpMask,
   onOpenLogs,
 }) => {
-  const isConnected = status.state === 'Connected';
-  const isConnecting = status.state === 'Connecting';
-  const isError = status.state === 'Error';
+  const safeState = status?.state || 'Disconnected';
+  const isConnected = safeState === 'Connected';
+  const isConnecting = safeState === 'Connecting';
+  const isError = safeState === 'Error';
 
   // Format uptime HH:MM:SS
-  const formatUptime = (secs: number) => {
-    const h = Math.floor(secs / 3600);
-    const m = Math.floor((secs % 3600) / 60);
-    const s = secs % 60;
+  const formatUptime = (secs?: number) => {
+    const safeSecs = typeof secs === 'number' && !isNaN(secs) && secs > 0 ? Math.floor(secs) : 0;
+    const h = Math.floor(safeSecs / 3600);
+    const m = Math.floor((safeSecs % 3600) / 60);
+    const s = safeSecs % 60;
     return [h, m, s].map((v) => (v < 10 ? '0' + v : v)).join(':');
   };
 
@@ -80,7 +82,7 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
           ) : (
             <ShieldAlert className="w-3.5 h-3.5 text-slate-400" />
           )}
-          <span className="font-bold uppercase tracking-widest">{status.state}</span>
+          <span className="font-bold uppercase tracking-widest">{safeState}</span>
         </div>
 
         {activeProfile && (
@@ -91,7 +93,7 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
       </div>
 
       {/* Error Banner when state === 'Error' */}
-      {isError && status.error_message && (
+      {isError && status?.error_message && (
         <div
           onClick={onOpenLogs}
           className="mb-3 max-w-md w-full px-3 py-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs font-mono flex items-center justify-between cursor-pointer hover:bg-rose-950/80 transition-all z-20 shadow-[0_0_15px_rgba(244,63,94,0.25)]"
@@ -174,7 +176,7 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
               isConnected ? 'text-cyan-300 drop-shadow-[0_0_6px_rgba(0,240,255,0.6)]' : 'text-slate-400'
             }`}
           >
-            {formatUptime(status.uptime_secs)}
+            {formatUptime(status?.uptime_secs)}
           </span>
         </div>
 
