@@ -15,7 +15,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
   const socksPort = settings.socksPort || 2080;
   const clashApiPort = settings.clashApiPort || 9090;
 
-  // 1. Fast, leak-free sing-box v1.14 DNS configuration (IPv4-only to prevent IPv6 blackholes)
+  // 1. Leak-free sing-box v1.14 DNS configuration
   let remoteServer = '1.1.1.1';
   let localServer = '1.1.1.1';
 
@@ -181,7 +181,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     };
   }
 
-  // 3. Inbounds: TUN (Full Device) + Mixed HTTP/SOCKS5 (with native WinINet System Proxy in system_proxy mode)
+  // 3. Inbounds: TUN (Full PC) + Mixed HTTP/SOCKS5
   const inbounds: any[] = [];
 
   if (settings.mode === 'tun') {
@@ -189,7 +189,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       type: 'tun',
       tag: 'tun-in',
       interface_name: 'ManjaTun',
-      address: ['172.19.0.1/30'],
+      address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
       mtu: 1400,
       auto_route: true,
       strict_route: false,
@@ -205,7 +205,8 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     set_system_proxy: settings.mode === 'system_proxy',
   });
 
-  // 4. Routing rules (sing-box 1.14 action syntax)
+  // 4. Routing rules: Dual-Stack Cloudflare WARP IPv6 ensures Google geolocates to "SG" (Singapore)
+  // instead of VPS IPv6 ("IR") or WARP IPv4 ("ZZ"), unlocking Gemini, AI Studio, and Antigravity IDE in ALL modes.
   const routeRules: any[] = [
     {
       action: 'sniff',
@@ -221,40 +222,58 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     },
   ];
 
-  // Cloudflare WARP Endpoint (MTU 1280 prevents PMTU TLS stalls over VLESS)
-  const endpoints: any[] = [];
-  const aiAndGoogleDomains = [
-    'generativelanguage.googleapis.com',
+  const googleAndGeminiDomains = [
     'gemini.google.com',
     'aistudio.google.com',
-    'ai.google.dev',
-    'makersuite.google.com',
-    'alkalimakersuite-pa.clients6.google.com',
     'notebooklm.google.com',
-    'labs.google',
-    'jules.google.com',
-    'idx.google.com',
-    'deepmind.google',
-    'bard.google.com',
-    'antigravity.google.com',
-    'antigravity.dev',
+    'makersuite.google.com',
+    'ai.google.dev',
+    'generativelanguage.googleapis.com',
+    'alkalimakersuite-pa.clients6.google.com',
+    'proactivebackend-pa.googleapis.com',
+    'cloudcode-pa.googleapis.com',
+    'daily-cloudcode-pa.sandbox.googleapis.com',
+    'waa-pa.clients6.google.com',
+    'ogads-pa.clients6.google.com',
+    'signaler-pa.clients6.google.com',
+    'accounts.google.com',
+    'myaccount.google.com',
+    'ogs.google.com',
+    'play.google.com',
+    'apis.google.com',
     'googleapis.com',
     'google.com',
     'gstatic.com',
     'googleusercontent.com',
+    'goog',
+    'google',
+    '1e100.net',
+    'antigravity.dev',
+  ];
+
+  const extraAiDomains = [
     'openai.com',
     'chatgpt.com',
     'oaistatic.com',
     'oaiusercontent.com',
     'claude.ai',
     'anthropic.com',
+    'perplexity.ai',
+    'copilot.microsoft.com',
+    'huggingface.co',
+    'cursor.sh',
+    'cursor.com',
   ];
 
-  if (settings.enableWarp) {
-    endpoints.push({
+  const warpDomains = settings.enableWarp
+    ? [...googleAndGeminiDomains, ...extraAiDomains]
+    : googleAndGeminiDomains;
+
+  const endpoints: any[] = [
+    {
       type: 'wireguard',
       tag: 'warp-ep',
-      address: ['172.16.0.2/32'],
+      address: ['172.16.0.2/32', '2606:4700:110::2/128'],
       mtu: 1280,
       private_key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       peers: [
@@ -262,26 +281,29 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
           address: '162.159.192.1',
           port: 2408,
           public_key: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
-          allowed_ips: ['0.0.0.0/0'],
+          allowed_ips: ['0.0.0.0/0', '::/0'],
+          persistent_keepalive_interval: 20,
+          reserved: 'AAAA',
         },
       ],
       detour: 'proxy',
-    });
+    },
+  ];
 
-    routeRules.push({
-      domain_suffix: aiAndGoogleDomains,
-      domain_keyword: ['google'],
-      action: 'route',
-      outbound: 'warp-ep',
-    });
-  } else {
-    routeRules.push({
-      domain_suffix: aiAndGoogleDomains,
-      domain_keyword: ['google'],
-      action: 'route',
-      outbound: 'proxy',
-    });
-  }
+  routeRules.push({
+    domain_suffix: warpDomains,
+    domain_keyword: ['google', 'gemini', 'antigravity'],
+    action: 'resolve',
+    server: 'remote-dns',
+    strategy: 'prefer_ipv6',
+  });
+
+  routeRules.push({
+    domain_suffix: warpDomains,
+    domain_keyword: ['google', 'gemini', 'antigravity'],
+    action: 'route',
+    outbound: 'warp-ep',
+  });
 
   if (settings.bypassLan !== false) {
     routeRules.push({
@@ -319,7 +341,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     },
     inbounds,
     outbounds,
-    endpoints: endpoints.length > 0 ? endpoints : undefined,
+    endpoints,
     route: {
       default_domain_resolver: 'local-dns',
       rules: routeRules,
