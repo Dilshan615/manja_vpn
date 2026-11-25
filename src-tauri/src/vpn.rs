@@ -178,9 +178,34 @@ impl VpnManager {
             }
         }
 
-        // 3. Prepare Cloudflare WARP credentials if WARP endpoint is enabled, then write runtime config.json
+        // 3. Auto-fallback TUN -> System Proxy if app is not running as Administrator (prevents exit code 1!)
+        let mut effective_mode = server_info.mode.clone();
+        let mut adapted_config = config_json;
+        #[cfg(windows)]
+        if effective_mode == "tun" && !is_process_elevated() {
+            effective_mode = "system_proxy".to_string();
+            let _ = app_handle.emit_all(
+                "vpn-log",
+                "[System] Administrator rights not active for TUN adapter — automatically switching to Smart System Proxy so internet works immediately.",
+            );
+            if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&adapted_config) {
+                if let Some(inbounds) = parsed.get_mut("inbounds").and_then(|v| v.as_array_mut()) {
+                    inbounds.retain(|ib| ib.get("type").and_then(|t| t.as_str()) != Some("tun"));
+                    for ib in inbounds.iter_mut() {
+                        if ib.get("type").and_then(|t| t.as_str()) == Some("mixed") {
+                            ib["set_system_proxy"] = serde_json::Value::Bool(true);
+                        }
+                    }
+                }
+                if let Ok(s) = serde_json::to_string_pretty(&parsed) {
+                    adapted_config = s;
+                }
+            }
+        }
+
+        // Prepare Cloudflare WARP credentials if WARP endpoint is enabled, then write runtime config.json
         let (final_config_json, needs_bg_warp_reg) =
-            prepare_warp_in_config(&app_handle, &work_dir, &sing_box_exe, &config_json);
+            prepare_warp_in_config(&app_handle, &work_dir, &sing_box_exe, &adapted_config);
 
         let config_path = work_dir.join("config.json");
         let _ = app_handle.emit_all(
@@ -197,11 +222,12 @@ impl VpnManager {
             return Err(err_msg);
         }
 
-        // 4. Pre-flight config check via sing-box check -c config.json
-        let _ = app_handle.emit_all("vpn-log", "[Rust] Running sing-box check -c config.json...");
+        // 4. Pre-flight config check via sing-box --disable-color check -c config.json
+        let _ = app_handle.emit_all("vpn-log", "[Rust] Validating sing-box configuration...");
         let mut check_cmd = Command::new(&sing_box_exe);
         check_cmd
             .current_dir(&work_dir)
+            .arg("--disable-color")
             .arg("check")
             .arg("-c")
             .arg(&config_path);
@@ -245,11 +271,12 @@ impl VpnManager {
             }
         }
 
-        // 5. Spawn sing-box run -c config.json
-        let _ = app_handle.emit_all("vpn-log", "[Rust] Spawning sing-box run -c config.json...");
+        // 5. Spawn sing-box --disable-color run -c config.json
+        let _ = app_handle.emit_all("vpn-log", "[Rust] Starting sing-box tunnel engine...");
 
         let mut cmd = Command::new(&sing_box_exe);
         cmd.current_dir(&work_dir)
+            .arg("--disable-color")
             .arg("run")
             .arg("-c")
             .arg(&config_path)
@@ -296,13 +323,18 @@ impl VpnManager {
             });
         }
 
-        // Background thread for stderr
+        // Background thread for stderr (sing-box writes normal INFO/WARN/ERROR logs to stderr)
         let app_handle_err = app_handle.clone();
         if let Some(stderr) = stderr {
             std::thread::spawn(move || {
                 let reader = BufReader::new(stderr);
                 for line in reader.lines().flatten() {
-                    let _ = app_handle_err.emit_all("vpn-log", format!("[sing-box:ERR] {}", line));
+                    let tag = if line.contains("FATAL") || line.contains("ERROR") {
+                        "[Core:ERROR]"
+                    } else {
+                        "[Core]"
+                    };
+                    let _ = app_handle_err.emit_all("vpn-log", format!("{} {}", tag, line));
                 }
             });
         }
@@ -314,7 +346,7 @@ impl VpnManager {
         let last_error_clone = self.last_error.clone();
         let active_server_clone = self.active_server.clone();
         let child_arc = self.child_process.clone();
-        let mode_clone = server_info.mode.clone();
+        let mode_clone = effective_mode;
         let process_id_clone = self.process_id.clone();
         let kill_switch_clone = self.kill_switch_enabled.clone();
         let server_host_clone = self.server_host.clone();
@@ -513,11 +545,19 @@ impl VpnManager {
         }
 
         #[cfg(windows)]
-        if pid > 0 {
+        {
+            if pid > 0 {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
+            // Ensure no orphaned sing-box.exe holds ports 2080 or 9090
             let _ = Command::new("taskkill")
-                .args(["/F", "/PID", &pid.to_string()])
+                .args(["/F", "/IM", "sing-box.exe"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
+            std::thread::sleep(Duration::from_millis(120));
         }
 
         #[cfg(not(windows))]
@@ -644,23 +684,111 @@ pub fn refresh_windows_proxy_settings() {
     }
 }
 
-/// Configures or resets the Windows System Proxy via Windows registry keys
+/// Configures or resets the Windows System Proxy using WinINet Per-Connection Options + Registry
+/// so Chrome, Edge, Antigravity IDE, and all Windows apps switch immediately without reboot/re-login.
 #[cfg(windows)]
 pub fn set_windows_system_proxy(enable: bool, server: &str) {
+    #[repr(C)]
+    union PerConnValue {
+        dw_value: u32,
+        psz_value: *mut u16,
+        ft_value: u64,
+    }
+
+    #[repr(C)]
+    struct InternetPerConnOptionW {
+        dw_option: u32,
+        value: PerConnValue,
+    }
+
+    #[repr(C)]
+    struct InternetPerConnOptionListW {
+        dw_size: u32,
+        psz_connection: *mut u16,
+        dw_option_count: u32,
+        dw_option_error: u32,
+        p_options: *mut InternetPerConnOptionW,
+    }
+
+    #[link(name = "wininet")]
+    extern "system" {
+        fn InternetSetOptionW(
+            h_internet: *mut std::ffi::c_void,
+            dw_option: u32,
+            lp_buffer: *mut std::ffi::c_void,
+            dw_buffer_length: u32,
+        ) -> i32;
+    }
+
+    const INTERNET_OPTION_PER_CONNECTION_OPTION: u32 = 75;
+    const INTERNET_PER_CONN_FLAGS: u32 = 1;
+    const INTERNET_PER_CONN_PROXY_SERVER: u32 = 2;
+    const INTERNET_PER_CONN_PROXY_BYPASS: u32 = 3;
+    const PROXY_TYPE_DIRECT: u32 = 0x00000001;
+    const PROXY_TYPE_PROXY: u32 = 0x00000002;
+
+    let proxy_uri = if server.starts_with("http://") || server.is_empty() {
+        server.to_string()
+    } else {
+        format!("http://{}", server)
+    };
+    let bypass_str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
+
+    let mut wide_server: Vec<u16> = proxy_uri.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut wide_bypass: Vec<u16> = bypass_str.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let mut options = [
+        InternetPerConnOptionW {
+            dw_option: INTERNET_PER_CONN_FLAGS,
+            value: PerConnValue {
+                dw_value: if enable {
+                    PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
+                } else {
+                    PROXY_TYPE_DIRECT
+                },
+            },
+        },
+        InternetPerConnOptionW {
+            dw_option: INTERNET_PER_CONN_PROXY_SERVER,
+            value: PerConnValue {
+                psz_value: wide_server.as_mut_ptr(),
+            },
+        },
+        InternetPerConnOptionW {
+            dw_option: INTERNET_PER_CONN_PROXY_BYPASS,
+            value: PerConnValue {
+                psz_value: wide_bypass.as_mut_ptr(),
+            },
+        },
+    ];
+
+    let mut list = InternetPerConnOptionListW {
+        dw_size: std::mem::size_of::<InternetPerConnOptionListW>() as u32,
+        psz_connection: std::ptr::null_mut(),
+        dw_option_count: if enable { 3 } else { 2 },
+        dw_option_error: 0,
+        p_options: options.as_mut_ptr(),
+    };
+
+    unsafe {
+        InternetSetOptionW(
+            std::ptr::null_mut(),
+            INTERNET_OPTION_PER_CONNECTION_OPTION,
+            &mut list as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<InternetPerConnOptionListW>() as u32,
+        );
+    }
+
     let key_path = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
     if enable {
-        let enable_val = "1";
         let _ = Command::new("reg")
-            .args(["add", key_path, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", enable_val, "/f"])
+            .args(["add", key_path, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
-
         let _ = Command::new("reg")
-            .args(["add", key_path, "/v", "ProxyServer", "/t", "REG_SZ", "/d", server, "/f"])
+            .args(["add", key_path, "/v", "ProxyServer", "/t", "REG_SZ", "/d", &proxy_uri, "/f"])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
-
-        let bypass_str = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
         let _ = Command::new("reg")
             .args(["add", key_path, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", bypass_str, "/f"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -673,6 +801,107 @@ pub fn set_windows_system_proxy(enable: bool, server: &str) {
     }
 
     refresh_windows_proxy_settings();
+}
+
+#[cfg(windows)]
+pub fn is_process_elevated() -> bool {
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: u32,
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: *mut std::ffi::c_void,
+            desired_access: u32,
+            token_handle: *mut *mut std::ffi::c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token_handle: *mut std::ffi::c_void,
+            token_information_class: u32,
+            token_information: *mut std::ffi::c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+    }
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
+    unsafe {
+        let mut token: *mut std::ffi::c_void = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TokenElevation {
+            token_is_elevated: 0,
+        };
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_ELEVATION_CLASS,
+            &mut elevation as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<TokenElevation>() as u32,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.token_is_elevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_process_elevated() -> bool {
+    true
+}
+
+#[cfg(windows)]
+pub fn relaunch_self_as_admin() -> bool {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let verb: Vec<u16> = "runas".encode_utf16().chain(std::iter::once(0)).collect();
+        let file: Vec<u16> = exe
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let dir: Vec<u16> = exe
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| ".".to_string())
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let res = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                dir.as_ptr(),
+                1, // SW_SHOWNORMAL
+            )
+        };
+        return res > 32;
+    }
+    false
+}
+
+#[cfg(not(windows))]
+pub fn relaunch_self_as_admin() -> bool {
+    false
 }
 
 /// Configures or resets the Windows Firewall Kill Switch

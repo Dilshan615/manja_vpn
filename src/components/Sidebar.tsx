@@ -51,7 +51,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'config' as ActiveTab,
-      label: 'CONFIGURATION',
+      label: 'SMART MODE',
       icon: Sliders,
       color: 'text-sky-400',
       activeBg: 'bg-sky-500/15 border-sky-400/40 text-sky-300 shadow-[0_0_15px_rgba(56,189,248,0.15)]',

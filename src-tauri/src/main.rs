@@ -37,7 +37,9 @@ use tauri::{
     CustomMenuItem, Manager, RunEvent, State, SystemTray, SystemTrayEvent, SystemTrayMenu,
     SystemTrayMenuItem, WindowEvent,
 };
-use vpn::{ping_address, ServerInfo, VpnManager, VpnStatus};
+use vpn::{
+    is_process_elevated, ping_address, relaunch_self_as_admin, ServerInfo, VpnManager, VpnStatus,
+};
 
 struct AppState {
     vpn: Arc<VpnManager>,
@@ -68,6 +70,24 @@ async fn ping_server(address: String, port: u16) -> Result<u64, String> {
     tokio::task::spawn_blocking(move || ping_address(&address, port, 2500))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn check_is_admin() -> bool {
+    is_process_elevated()
+}
+
+#[tauri::command]
+fn relaunch_as_admin(app_handle: tauri::AppHandle, state: State<'_, AppState>) -> bool {
+    if is_process_elevated() {
+        return true;
+    }
+    if relaunch_self_as_admin() {
+        let _ = state.vpn.stop(&app_handle);
+        state.vpn.kill_all_on_exit();
+        std::process::exit(0);
+    }
+    false
 }
 
 fn crash_log_path() -> std::path::PathBuf {
@@ -177,7 +197,9 @@ fn main() {
             start_vpn,
             stop_vpn,
             get_vpn_status,
-            ping_server
+            ping_server,
+            check_is_admin,
+            relaunch_as_admin
         ])
         .build(tauri::generate_context!())
     {

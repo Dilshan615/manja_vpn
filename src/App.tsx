@@ -49,6 +49,7 @@ export const App: React.FC = () => {
   const [trafficHistory, setTrafficHistory] = useState<TrafficDataPoint[]>([]);
   const [publicIp, setPublicIp] = useState<string>('Checking...');
   const [isIpMasked, setIsIpMasked] = useState<boolean>(true);
+  const [isSwitchingMode, setIsSwitchingMode] = useState<boolean>(false);
 
   // Session data accumulation refs
   const sessionStartTimeRef = useRef<number | null>(null);
@@ -304,6 +305,61 @@ export const App: React.FC = () => {
     };
   }, [status.state, settings.clashApiPort]);
 
+  const startWithSettings = async (targetProfile: any, targetSettings: typeof settings) => {
+    setStatus((prev) => ({ ...prev, state: 'Connecting', error_message: null }));
+    appendLog(
+      `[UI] Active profile: "${targetProfile.name}" [${targetProfile.protocol.toUpperCase()}] -> ${targetProfile.server}:${targetProfile.port}`
+    );
+    appendLog(
+      `[UI] Smart Mode: ${(targetSettings.preset || targetSettings.mode).toUpperCase()} (DNS: Cloudflare IPv4, WARP: ${targetSettings.enableWarp})`
+    );
+
+    try {
+      const generatedConfig = generateSingBoxConfig(targetProfile, targetSettings);
+      const configJson = JSON.stringify(generatedConfig, null, 2);
+
+      const serverInfo = {
+        id: targetProfile.id,
+        name: targetProfile.name,
+        server: targetProfile.server,
+        port: targetProfile.port,
+        protocol: targetProfile.protocol,
+        mode: targetSettings.mode,
+        kill_switch: targetSettings.killSwitch,
+      };
+
+      await invoke('start_vpn', { configJson, serverInfo });
+    } catch (err: any) {
+      const errorStr = String(err);
+      appendLog(`[UI ERROR] Failed to start VPN: ${errorStr}`);
+      setStatus((prev) => ({
+        ...prev,
+        state: 'Error',
+        error_message: errorStr,
+      }));
+    }
+  };
+
+  const handleSmartSettingsChange = async (
+    partial: Partial<typeof settings>,
+    autoReconnect: boolean = false
+  ) => {
+    const merged = { ...settings, ...partial };
+    updateSettings(partial);
+    appendLog(`[UI] Switched connection mode to: ${(merged.preset || merged.mode).toUpperCase()}`);
+
+    if (
+      autoReconnect &&
+      activeProfile &&
+      (status.state === 'Connected' || status.state === 'Connecting')
+    ) {
+      setIsSwitchingMode(true);
+      appendLog('[System] Automatically switching active VPN tunnel to new mode...');
+      await startWithSettings(activeProfile, merged);
+      setIsSwitchingMode(false);
+    }
+  };
+
   // Connect / Disconnect Handler
   const handleConnectToggle = async () => {
     appendLog(`[UI] Connect button clicked (current state: ${status.state})...`);
@@ -327,38 +383,7 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Set connecting state immediately in frontend
-    setStatus((prev) => ({ ...prev, state: 'Connecting', error_message: null }));
-    appendLog(`[UI] Active profile: "${activeProfile.name}" [${activeProfile.protocol.toUpperCase()}] -> ${activeProfile.server}:${activeProfile.port}`);
-    appendLog(`[UI] Operating Mode: ${settings.mode.toUpperCase()} (Bypass LAN: ${settings.bypassLan}, DNS: ${settings.dnsProvider.toUpperCase()}, WARP: ${settings.enableWarp})`);
-
-    try {
-      appendLog('[UI] Generating sing-box v1.14 configuration structure...');
-      const generatedConfig = generateSingBoxConfig(activeProfile, settings);
-      const configJson = JSON.stringify(generatedConfig, null, 2);
-
-      const serverInfo = {
-        id: activeProfile.id,
-        name: activeProfile.name,
-        server: activeProfile.server,
-        port: activeProfile.port,
-        protocol: activeProfile.protocol,
-        mode: settings.mode,
-        kill_switch: settings.killSwitch,
-      };
-
-      appendLog('[UI] Invoking Tauri Rust command `start_vpn`...');
-      await invoke('start_vpn', { configJson, serverInfo });
-      appendLog('[UI] `start_vpn` IPC invocation dispatched successfully.');
-    } catch (err: any) {
-      const errorStr = String(err);
-      appendLog(`[UI ERROR] Failed to start VPN: ${errorStr}`);
-      setStatus((prev) => ({
-        ...prev,
-        state: 'Error',
-        error_message: errorStr,
-      }));
-    }
+    await startWithSettings(activeProfile, settings);
   };
 
   // Ping Server Helper
@@ -408,7 +433,16 @@ export const App: React.FC = () => {
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-[#07090E] text-slate-100 font-sans select-none relative">
       {/* Frameless Cyberpunk Custom TitleBar */}
-      <TitleBar status={status} mode={settings?.mode || 'system_proxy'} />
+      <TitleBar
+        status={status}
+        mode={
+          settings?.preset === 'smart'
+            ? 'EVERYDAY'
+            : settings?.preset === 'full_tun' || settings?.mode === 'tun'
+            ? 'FULL PC'
+            : 'AI UNLOCK'
+        }
+      />
 
       {/* Main Layout: Collapsible Sidebar + Dynamic View Area */}
       <div className="flex flex-1 mt-11 h-[calc(100vh-2.75rem)] overflow-hidden">
@@ -507,7 +541,9 @@ export const App: React.FC = () => {
               <SettingsDrawer
                 embedded
                 settings={settings}
-                onUpdateSettings={updateSettings}
+                onUpdateSettings={handleSmartSettingsChange}
+                isConnected={status.state === 'Connected' || status.state === 'Connecting'}
+                isSwitching={isSwitchingMode}
               />
             )}
 

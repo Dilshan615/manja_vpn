@@ -1,27 +1,30 @@
 import { VpnProfile, AppSettings } from '../types/vpn';
 
+function isIpLiteral(host: string): boolean {
+  if (!host) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return true;
+  return host.includes(':');
+}
+
 export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings): any {
   // If user provided a raw sing-box configuration with full root structure
   if (profile.rawConfig && profile.rawConfig.inbounds && profile.rawConfig.outbounds) {
     return profile.rawConfig;
   }
 
-  // 1. Modern sing-box v1.14 DNS configuration
-  let remoteServer = '1.1.1.1';
-  let remotePort = 443;
-  let remotePath = '/dns-query';
-  let localServer = '8.8.8.8';
-  let localPort = 53;
+  const socksPort = settings.socksPort || 2080;
+  const clashApiPort = settings.clashApiPort || 9090;
 
-  if (settings.dnsProvider === 'cloudflare') {
-    remoteServer = '1.1.1.1';
-    localServer = '1.0.0.1';
-  } else if (settings.dnsProvider === 'google') {
+  // 1. Fast, leak-free sing-box v1.14 DNS configuration (IPv4-only to prevent IPv6 blackholes)
+  let remoteServer = '1.1.1.1';
+  let localServer = '1.1.1.1';
+
+  if (settings.dnsProvider === 'google') {
     remoteServer = '8.8.8.8';
-    localServer = '8.8.4.4';
+    localServer = '8.8.8.8';
   } else if (settings.dnsProvider === 'quad9') {
     remoteServer = '9.9.9.9';
-    localServer = '149.112.112.112';
+    localServer = '1.1.1.1';
   }
 
   const dnsServers: any[] = [
@@ -29,17 +32,25 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       tag: 'remote-dns',
       type: 'https',
       server: remoteServer,
-      server_port: remotePort,
-      path: remotePath,
+      server_port: 443,
+      path: '/dns-query',
       detour: 'proxy',
     },
     {
       tag: 'local-dns',
       type: 'udp',
       server: localServer,
-      server_port: localPort,
+      server_port: 53,
     },
   ];
+
+  const dnsRules: any[] = [];
+  if (profile.server && !isIpLiteral(profile.server)) {
+    dnsRules.push({
+      domain: [profile.server],
+      server: 'local-dns',
+    });
+  }
 
   // 2. Outbound proxy construction with sing-box v1.14 schema
   let proxyOutbound: any;
@@ -162,7 +173,6 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       password: profile.password || '',
     };
   } else {
-    // Fallback socks5
     proxyOutbound = {
       type: 'socks',
       tag: 'proxy',
@@ -171,7 +181,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     };
   }
 
-  // 3. Inbounds based on TUN Mode vs System Proxy Mode (clean sing-box 1.14 syntax)
+  // 3. Inbounds: TUN (Full Device) + Mixed HTTP/SOCKS5 (with native WinINet System Proxy in system_proxy mode)
   const inbounds: any[] = [];
 
   if (settings.mode === 'tun') {
@@ -180,19 +190,19 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       tag: 'tun-in',
       interface_name: 'ManjaTun',
       address: ['172.19.0.1/30'],
+      mtu: 1400,
       auto_route: true,
-      strict_route: settings.strictRoute,
+      strict_route: false,
       stack: 'mixed',
     });
   }
 
-  // Mixed inbound (SOCKS5/HTTP). Windows System Proxy is safely managed & broadcasted by Rust
   inbounds.push({
     type: 'mixed',
     tag: 'mixed-in',
     listen: '127.0.0.1',
-    listen_port: settings.socksPort || 2080,
-    set_system_proxy: false,
+    listen_port: socksPort,
+    set_system_proxy: settings.mode === 'system_proxy',
   });
 
   // 4. Routing rules (sing-box 1.14 action syntax)
@@ -211,14 +221,19 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     },
   ];
 
-  // Cloudflare WARP Endpoint & Gemini AI / Google Routing
+  // Cloudflare WARP Endpoint (MTU 1280 prevents PMTU TLS stalls over VLESS)
   const endpoints: any[] = [];
-  const geminiDomains = [
+  const aiAndGoogleDomains = [
     'generativelanguage.googleapis.com',
     'gemini.google.com',
+    'aistudio.google.com',
     'ai.google.dev',
     'makersuite.google.com',
     'alkalimakersuite-pa.clients6.google.com',
+    'notebooklm.google.com',
+    'labs.google',
+    'jules.google.com',
+    'idx.google.com',
     'deepmind.google',
     'bard.google.com',
     'antigravity.google.com',
@@ -227,6 +242,12 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     'google.com',
     'gstatic.com',
     'googleusercontent.com',
+    'openai.com',
+    'chatgpt.com',
+    'oaistatic.com',
+    'oaiusercontent.com',
+    'claude.ai',
+    'anthropic.com',
   ];
 
   if (settings.enableWarp) {
@@ -234,6 +255,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       type: 'wireguard',
       tag: 'warp-ep',
       address: ['172.16.0.2/32'],
+      mtu: 1280,
       private_key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       peers: [
         {
@@ -247,19 +269,19 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     });
 
     routeRules.push({
-      domain_suffix: geminiDomains,
+      domain_suffix: aiAndGoogleDomains,
       action: 'route',
       outbound: 'warp-ep',
     });
   } else {
     routeRules.push({
-      domain_suffix: geminiDomains,
+      domain_suffix: aiAndGoogleDomains,
       action: 'route',
       outbound: 'proxy',
     });
   }
 
-  if (settings.bypassLan) {
+  if (settings.bypassLan !== false) {
     routeRules.push({
       ip_is_private: true,
       action: 'route',
@@ -273,27 +295,25 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       type: 'direct',
       tag: 'direct',
     },
-    {
-      type: 'block',
-      tag: 'block',
-    },
   ];
 
   const config: any = {
     log: {
-      level: 'debug',
+      level: 'info',
       timestamp: true,
     },
     experimental: {
       clash_api: {
-        external_controller: `127.0.0.1:${settings.clashApiPort || 9090}`,
+        external_controller: `127.0.0.1:${clashApiPort}`,
         external_ui: '',
         secret: '',
       },
     },
     dns: {
       servers: dnsServers,
-      strategy: 'prefer_ipv4',
+      rules: dnsRules.length > 0 ? dnsRules : undefined,
+      final: 'remote-dns',
+      strategy: 'ipv4_only',
     },
     inbounds,
     outbounds,

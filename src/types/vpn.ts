@@ -1,5 +1,6 @@
 export type ProtocolType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'custom';
 export type ProxyMode = 'tun' | 'system_proxy';
+export type ConnectionPreset = 'smart' | 'ai_unlock' | 'full_tun';
 
 export interface VpnProfile {
   id: string;
@@ -27,6 +28,7 @@ export interface VpnProfile {
 }
 
 export interface AppSettings {
+  preset?: ConnectionPreset;
   mode: ProxyMode;
   socksPort: number;
   httpPort: number;

@@ -152,10 +152,10 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             const isErr =
               log.includes('ERROR') ||
               log.includes('FATAL') ||
-              log.includes('[sing-box:ERR]') ||
-              log.includes('[CRITICAL]');
+              log.includes('[Core:ERROR]') ||
+              log.includes('[CRITICAL');
             const isWarn = log.includes('WARN');
-            const isRust = log.includes('[Rust');
+            const isRust = log.includes('[Rust') || log.includes('[Core]');
             const isUI = log.includes('[UI');
             const isVerified = log.includes('[Rust:VERIFIED');
 

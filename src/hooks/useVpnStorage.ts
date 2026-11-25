@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { VpnProfile, AppSettings, DataSessionRecord } from '../types/vpn';
 
 const DEFAULT_SETTINGS: AppSettings = {
+  preset: 'ai_unlock',
   mode: 'system_proxy',
   socksPort: 2080,
   httpPort: 2081,
@@ -87,11 +88,17 @@ export function useVpnStorage() {
       const saved = localStorage.getItem('manja_vpn_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
+        const inferredPreset =
+          parsed.preset ||
+          (parsed.mode === 'tun' ? 'full_tun' : parsed.enableWarp ? 'ai_unlock' : 'smart');
         return {
           ...DEFAULT_SETTINGS,
           ...parsed,
+          preset: inferredPreset,
+          socksPort: 2080,
+          clashApiPort: 9090,
           bypassLan: true,
-          dnsProvider: parsed.dnsProvider || 'cloudflare',
+          dnsProvider: 'cloudflare',
         };
       }
       return DEFAULT_SETTINGS;

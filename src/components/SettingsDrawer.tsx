@@ -1,16 +1,20 @@
-import React from 'react';
-import { AppSettings } from '../types/vpn';
-import { Settings, Shield, Globe, Cpu, Radio, Lock, Zap } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/tauri';
+import { AppSettings, ConnectionPreset } from '../types/vpn';
+import { Globe, Sparkles, Gamepad2, CheckCircle2, Lock, ShieldCheck, RefreshCw } from 'lucide-react';
 
 interface SettingsDrawerProps {
   settings?: AppSettings;
-  onUpdateSettings: (newSettings: Partial<AppSettings>) => void;
+  onUpdateSettings: (newSettings: Partial<AppSettings>, autoReconnect?: boolean) => void;
+  isConnected?: boolean;
+  isSwitching?: boolean;
   isOpen?: boolean;
   onClose?: () => void;
   embedded?: boolean;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
+  preset: 'ai_unlock',
   mode: 'system_proxy',
   socksPort: 2080,
   httpPort: 2081,
@@ -27,230 +31,263 @@ const DEFAULT_SETTINGS: AppSettings = {
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   settings = DEFAULT_SETTINGS,
   onUpdateSettings,
+  isConnected = false,
+  isSwitching = false,
   isOpen = true,
   onClose,
   embedded = false,
 }) => {
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+
+  useEffect(() => {
+    invoke<boolean>('check_is_admin')
+      .then((val) => setIsAdmin(Boolean(val)))
+      .catch(() => setIsAdmin(false));
+  }, []);
+
   if (!isOpen && !embedded) return null;
 
-  const safeSettings: AppSettings = {
-    mode: settings?.mode || 'system_proxy',
-    socksPort: settings?.socksPort || 2080,
-    httpPort: settings?.httpPort || 2081,
-    clashApiPort: settings?.clashApiPort || 9090,
-    bypassLan: settings?.bypassLan ?? true,
-    strictRoute: settings?.strictRoute ?? false,
-    killSwitch: settings?.killSwitch ?? false,
-    enableWarp: settings?.enableWarp ?? true,
-    dnsProvider: settings?.dnsProvider || 'cloudflare',
-    customDns: settings?.customDns || '',
-    autoConnectOnLaunch: settings?.autoConnectOnLaunch ?? false,
+  const activePreset: ConnectionPreset =
+    settings?.preset ||
+    (settings?.mode === 'tun' ? 'full_tun' : settings?.enableWarp ? 'ai_unlock' : 'smart');
+
+  const handleSelectPreset = async (preset: ConnectionPreset) => {
+    if (preset === 'smart') {
+      onUpdateSettings(
+        {
+          preset: 'smart',
+          mode: 'system_proxy',
+          enableWarp: false,
+          dnsProvider: 'cloudflare',
+          bypassLan: true,
+          strictRoute: false,
+          socksPort: 2080,
+          clashApiPort: 9090,
+        },
+        true
+      );
+      return;
+    }
+
+    if (preset === 'ai_unlock') {
+      onUpdateSettings(
+        {
+          preset: 'ai_unlock',
+          mode: 'system_proxy',
+          enableWarp: true,
+          dnsProvider: 'cloudflare',
+          bypassLan: true,
+          strictRoute: false,
+          socksPort: 2080,
+          clashApiPort: 9090,
+        },
+        true
+      );
+      return;
+    }
+
+    if (preset === 'full_tun') {
+      // Save full_tun preset first so if elevated relaunch occurs it boots right into Full PC mode
+      onUpdateSettings(
+        {
+          preset: 'full_tun',
+          mode: 'tun',
+          enableWarp: true,
+          dnsProvider: 'cloudflare',
+          bypassLan: true,
+          strictRoute: false,
+          socksPort: 2080,
+          clashApiPort: 9090,
+        },
+        true
+      );
+
+      if (!isAdmin) {
+        try {
+          await invoke<boolean>('relaunch_as_admin');
+        } catch {
+          // If cancelled, backend automatically falls back cleanly to Smart Proxy
+        }
+      }
+    }
   };
 
-  const isTun = safeSettings.mode === 'tun';
+  const presets: {
+    id: ConnectionPreset;
+    title: string;
+    badge: string;
+    subtitle: string;
+    description: string;
+    icon: React.FC<{ className?: string }>;
+    accentBorder: string;
+    accentBg: string;
+    accentText: string;
+  }[] = [
+    {
+      id: 'smart',
+      title: 'Everyday Browsing',
+      badge: 'FASTEST SPEED',
+      subtitle: 'Websites, YouTube, Social Media & Videos',
+      description:
+        'Best for normal daily internet use. Automatically sets up browser proxy and fast Cloudflare DNS with one click.',
+      icon: Globe,
+      accentBorder: 'border-cyan-400 shadow-[0_0_20px_rgba(0,240,255,0.15)]',
+      accentBg: 'bg-cyan-950/35',
+      accentText: 'text-cyan-300',
+    },
+    {
+      id: 'ai_unlock',
+      title: 'AI & Work Unlock',
+      badge: 'RECOMMENDED',
+      subtitle: 'Google Gemini, ChatGPT, Claude & Coding IDEs',
+      description:
+        'Unblocks AI tools and region-restricted sites automatically using Cloudflare WARP smart routing.',
+      icon: Sparkles,
+      accentBorder: 'border-purple-400 shadow-[0_0_20px_rgba(139,92,246,0.18)]',
+      accentBg: 'bg-purple-950/35',
+      accentText: 'text-purple-300',
+    },
+    {
+      id: 'full_tun',
+      title: 'Full PC & Games',
+      badge: isAdmin ? 'ADMIN READY' : 'ALL APPS',
+      subtitle: 'Games, Emulators, Calls & All Desktop Apps',
+      description:
+        'Protects every app and game on your computer at once using a virtual network adapter.',
+      icon: Gamepad2,
+      accentBorder: 'border-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.18)]',
+      accentBg: 'bg-emerald-950/35',
+      accentText: 'text-emerald-300',
+    },
+  ];
 
   const content = (
     <div className="space-y-6 select-none">
-      {/* Header if embedded */}
+      {/* Clean Header */}
       {embedded && (
         <div className="pb-4 border-b border-white/5 flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-sky-950/40 border border-sky-500/30 text-sky-400 shadow-[0_0_15px_rgba(56,189,248,0.2)]">
-              <Settings className="w-5 h-5" />
+            <div className="p-2.5 rounded-xl bg-cyan-950/40 border border-cyan-500/30 text-cyan-400">
+              <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold font-mono tracking-wider text-slate-100">
-                TUNNEL CONFIGURATION & ROUTING
+              <h1 className="text-lg font-bold tracking-wide text-slate-100">
+                Choose Your Connection Mode
               </h1>
               <p className="text-xs text-slate-400">
-                Network driver, DNS resolvers, WARP chaining, and leak protection
+                Pick one mode below — DNS, ports, and routing switch automatically for you.
               </p>
             </div>
           </div>
+
+          {isConnected && (
+            <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-emerald-950/50 border border-emerald-500/30 text-emerald-300 text-xs font-mono">
+              <RefreshCw className={`w-3.5 h-3.5 ${isSwitching ? 'animate-spin' : ''}`} />
+              <span>{isSwitching ? 'SWITCHING...' : 'AUTO-SWITCH ACTIVE'}</span>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Operating Mode Section */}
-      <div className="space-y-2.5">
-        <label className="text-xs font-mono font-bold text-slate-300 flex items-center space-x-1.5">
-          <Cpu className="w-4 h-4 text-cyan-400" />
-          <span>PROXY OPERATION MODE</span>
-        </label>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
-            onClick={() => onUpdateSettings({ mode: 'tun' })}
-            className={`p-4 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              safeSettings.mode === 'tun'
-                ? 'bg-cyan-950/40 border-cyan-400 text-cyan-300 shadow-[0_0_20px_rgba(0,240,255,0.15)]'
-                : 'bg-black/40 border-white/5 text-slate-400 hover:border-white/20'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-bold font-mono">TUN MODE</span>
-              <Radio className="w-4 h-4 text-cyan-400" />
-            </div>
-            <span className="text-xs text-slate-400 leading-relaxed">
-              Virtual network adapter via wintun.dll with auto-route. Captures all system processes, Antigravity IDE, and running Android/WSA Emulators.
-            </span>
-          </button>
-
-          <button
-            onClick={() => onUpdateSettings({ mode: 'system_proxy' })}
-            className={`p-4 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              safeSettings.mode === 'system_proxy'
-                ? 'bg-purple-950/40 border-purple-400 text-purple-300 shadow-[0_0_20px_rgba(139,92,246,0.15)]'
-                : 'bg-black/40 border-white/5 text-slate-400 hover:border-white/20'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-bold font-mono">SYSTEM PROXY</span>
-              <Globe className="w-4 h-4 text-purple-400" />
-            </div>
-            <span className="text-xs text-slate-400 leading-relaxed">
-              Local SOCKS5/HTTP inbound at 127.0.0.1:{safeSettings.socksPort}. Automatically toggles Windows Internet Settings WinINet proxy.
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* Cloudflare WARP & Gemini AI Routing Fix */}
-      <div className="space-y-2.5">
-        <label className="text-xs font-mono font-bold text-slate-300 flex items-center space-x-1.5">
-          <Zap className="w-4 h-4 text-cyan-400" />
-          <span>CLOUDFLARE WARP // GEMINI AI CHAINLESS DETOUR</span>
-        </label>
-        <div className="p-4 rounded-2xl bg-black/40 border border-cyan-500/30 flex items-center justify-between shadow-[0_0_20px_rgba(0,240,255,0.05)]">
-          <div className="flex flex-col pr-4">
-            <span className="text-xs font-bold text-slate-200 flex items-center space-x-1.5">
-              <span>Enable Cloudflare WARP Chaining for Gemini / Google APIs</span>
-            </span>
-            <span className="text-[11px] text-slate-400 mt-1 leading-relaxed">
-              Detours Google, Gemini AI (<code className="text-cyan-300">generativelanguage.googleapis.com</code>), and Antigravity IDE traffic through Cloudflare WARP via VLESS to bypass region restrictions and censorship.
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            checked={safeSettings.enableWarp}
-            onChange={(e) => onUpdateSettings({ enableWarp: e.target.checked })}
-            className="accent-cyan-400 w-5 h-5 cursor-pointer flex-shrink-0"
-          />
-        </div>
-      </div>
-
-      {/* DNS Configuration */}
-      <div className="space-y-2.5">
-        <label className="text-xs font-mono font-bold text-slate-300 flex items-center space-x-1.5">
-          <Globe className="w-4 h-4 text-purple-400" />
-          <span>SECURE DNS RESOLVER (DoH)</span>
-        </label>
-        <div className="grid grid-cols-3 gap-2.5">
-          {(['cloudflare', 'google', 'quad9'] as const).map((provider) => (
+      {/* 3 Simple One-Click Mode Buttons */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {presets.map((item) => {
+          const Icon = item.icon;
+          const isSelected = activePreset === item.id;
+          return (
             <button
-              key={provider}
-              onClick={() => onUpdateSettings({ dnsProvider: provider })}
-              className={`py-3 px-3 rounded-xl border text-center text-xs font-mono capitalize transition-all ${
-                safeSettings.dnsProvider === provider
-                  ? 'bg-purple-500/20 border-purple-400 text-purple-300 shadow-[0_0_15px_rgba(139,92,246,0.2)]'
-                  : 'bg-black/40 border-white/5 text-slate-400 hover:border-white/20'
+              key={item.id}
+              type="button"
+              onClick={() => handleSelectPreset(item.id)}
+              className={`relative p-5 rounded-2xl border text-left flex flex-col justify-between transition-all duration-200 ${
+                isSelected
+                  ? `${item.accentBg} ${item.accentBorder}`
+                  : 'bg-[#0B0F19] border-white/10 hover:border-white/25 hover:bg-[#0E1422]'
               }`}
             >
-              {provider}
-            </button>
-          ))}
-        </div>
-      </div>
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <div
+                    className={`p-2.5 rounded-xl border ${
+                      isSelected
+                        ? `${item.accentBg} border-white/20 ${item.accentText}`
+                        : 'bg-black/40 border-white/10 text-slate-400'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5" />
+                  </div>
 
-      {/* Security & Routing Toggles */}
-      <div className="space-y-3 pt-3 border-t border-white/5">
-        <div className="flex items-center justify-between p-3.5 rounded-xl bg-black/40 border border-white/5">
-          <div className="flex flex-col">
-            <span className="text-xs font-bold text-slate-200">Bypass LAN & Local Networks</span>
-            <span className="text-[10px] text-slate-400">
-              Direct route private network ranges (192.168.x.x, 10.x.x.x, localhost)
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            checked={safeSettings.bypassLan}
-            onChange={(e) => onUpdateSettings({ bypassLan: e.target.checked })}
-            className="accent-cyan-400 w-4 h-4 cursor-pointer"
-          />
-        </div>
+                  <span
+                    className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${
+                      isSelected
+                        ? `${item.accentText} border-current bg-black/40`
+                        : 'text-slate-400 border-white/10 bg-black/30'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                </div>
 
-        <div
-          className={`flex items-center justify-between p-3.5 rounded-xl border transition-all ${
-            isTun ? 'bg-black/40 border-white/5' : 'bg-black/20 border-white/5 opacity-50'
-          }`}
-        >
-          <div className="flex flex-col">
-            <div className="flex items-center space-x-2">
-              <span className="text-xs font-bold text-slate-200">Strict Route (Leak Protection)</span>
-              {!isTun && (
-                <span className="text-[9px] font-mono text-purple-300 bg-purple-950/60 px-1.5 py-0.5 rounded border border-purple-500/30">
-                  TUN ONLY
+                <h3 className="text-base font-bold text-slate-100 mb-1 flex items-center justify-between">
+                  <span>{item.title}</span>
+                  {isSelected && <CheckCircle2 className={`w-4 h-4 ${item.accentText}`} />}
+                </h3>
+
+                <div className={`text-xs font-medium mb-2 ${isSelected ? item.accentText : 'text-slate-300'}`}>
+                  {item.subtitle}
+                </div>
+
+                <p className="text-xs text-slate-400 leading-relaxed">{item.description}</p>
+              </div>
+
+              <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-[11px] font-mono">
+                <span className={isSelected ? item.accentText : 'text-slate-500'}>
+                  {isSelected ? 'ACTIVE MODE' : 'CLICK TO SWITCH'}
                 </span>
-              )}
-            </div>
-            <span className="text-[10px] text-slate-400">
-              {isTun
-                ? 'Prevent Windows fallback gateway route leaks in TUN mode'
-                : 'Disabled in System Proxy mode to preserve system routing'}
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            disabled={!isTun}
-            checked={isTun && safeSettings.strictRoute}
-            onChange={(e) => onUpdateSettings({ strictRoute: e.target.checked })}
-            className="accent-cyan-400 w-4 h-4 cursor-pointer disabled:cursor-not-allowed"
-          />
-        </div>
-
-        <div className="flex items-center justify-between p-3.5 rounded-xl bg-black/40 border border-amber-500/30 shadow-[0_0_15px_rgba(245,158,11,0.05)]">
-          <div className="flex flex-col">
-            <span className="text-xs font-bold text-slate-200 flex items-center space-x-1.5">
-              <Lock className="w-3.5 h-3.5 text-amber-400" />
-              <span>System & Emulator Firewall Kill Switch</span>
-            </span>
-            <span className="text-[10px] text-slate-400 mt-0.5">
-              Instantly blocks non-VPN outgoing socket traffic at Windows Firewall level if VPN drops
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            checked={safeSettings.killSwitch}
-            onChange={(e) => onUpdateSettings({ killSwitch: e.target.checked })}
-            className="accent-amber-400 w-4 h-4 cursor-pointer"
-          />
-        </div>
+              </div>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Port Specifications */}
-      <div className="space-y-2.5 pt-3 border-t border-white/5">
-        <label className="text-xs font-mono font-bold text-slate-300 flex items-center space-x-1.5">
-          <Shield className="w-4 h-4 text-slate-400" />
-          <span>LOCAL INBOUND PORTS</span>
-        </label>
-        <div className="grid grid-cols-2 gap-3 text-xs font-mono">
-          <div>
-            <span className="text-[10px] text-slate-400">MIXED PROXY:</span>
-            <input
-              type="number"
-              value={safeSettings.socksPort}
-              onChange={(e) => onUpdateSettings({ socksPort: parseInt(e.target.value, 10) || 2080 })}
-              className="w-full mt-1 p-2.5 rounded-xl bg-black/40 border border-white/10 text-slate-200 focus:outline-none focus:border-cyan-400"
-            />
+      {/* Automatic Background Status Summary (Plain Language) */}
+      <div className="p-4 rounded-2xl bg-[#0B0F19] border border-white/5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
+        <div className="flex items-center space-x-2">
+          <span className="w-2 h-2 rounded-full bg-emerald-400" />
+          <span>
+            <strong>Automatic Setup:</strong> Secure Cloudflare DNS, Wi-Fi/LAN protection, and system ports are managed automatically.
+          </span>
+        </div>
+        <span className="text-[11px] font-mono text-cyan-300 bg-cyan-950/40 px-2.5 py-1 rounded-lg border border-cyan-500/20">
+          {activePreset === 'smart'
+            ? 'Mode: Everyday Browsing'
+            : activePreset === 'ai_unlock'
+            ? 'Mode: AI & Work Unlock'
+            : 'Mode: Full PC & Games'}
+        </span>
+      </div>
+
+      {/* Single Optional Safety Switch */}
+      <div className="flex items-center justify-between p-4 rounded-2xl bg-[#0B0F19] border border-white/10">
+        <div className="flex items-start space-x-3 pr-4">
+          <div className="p-2 rounded-xl bg-amber-950/40 border border-amber-500/30 text-amber-400 mt-0.5">
+            <Lock className="w-4 h-4" />
           </div>
           <div>
-            <span className="text-[10px] text-slate-400">CLASH API:</span>
-            <input
-              type="number"
-              value={safeSettings.clashApiPort}
-              onChange={(e) => onUpdateSettings({ clashApiPort: parseInt(e.target.value, 10) || 9090 })}
-              className="w-full mt-1 p-2.5 rounded-xl bg-black/40 border border-white/10 text-slate-200 focus:outline-none focus:border-cyan-400"
-            />
+            <div className="text-sm font-bold text-slate-200">
+              Safety Kill Switch <span className="text-xs font-normal text-slate-400">(Optional)</span>
+            </div>
+            <div className="text-xs text-slate-400 mt-0.5">
+              Automatically pause internet if the VPN connection drops unexpectedly, so your real IP is never exposed.
+            </div>
           </div>
         </div>
+        <input
+          type="checkbox"
+          checked={Boolean(settings?.killSwitch)}
+          onChange={(e) => onUpdateSettings({ killSwitch: e.target.checked }, false)}
+          className="accent-amber-400 w-5 h-5 cursor-pointer flex-shrink-0"
+        />
       </div>
     </div>
   );
@@ -262,12 +299,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   return (
     <div className="fixed inset-y-11 right-0 w-80 sm:w-96 bg-[#0B0F19] border-l border-purple-500/20 z-40 flex flex-col shadow-[-10px_0_30px_rgba(0,0,0,0.8)] transition-all">
       <div className="p-4 border-b border-white/5 flex items-center justify-between">
-        <div className="flex items-center space-x-2">
-          <Settings className="w-4 h-4 text-purple-400" />
-          <h2 className="text-sm font-bold font-mono tracking-wider text-slate-100">
-            TUNNEL CONFIGURATION
-          </h2>
-        </div>
+        <span className="text-sm font-bold text-slate-100">Connection Mode</span>
         {onClose && (
           <button onClick={onClose} className="text-xs font-mono text-slate-400 hover:text-white px-2 py-1">
             ESC
