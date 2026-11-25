@@ -270,12 +270,14 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
 
     routeRules.push({
       domain_suffix: aiAndGoogleDomains,
+      domain_keyword: ['google'],
       action: 'route',
       outbound: 'warp-ep',
     });
   } else {
     routeRules.push({
       domain_suffix: aiAndGoogleDomains,
+      domain_keyword: ['google'],
       action: 'route',
       outbound: 'proxy',
     });
