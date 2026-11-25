@@ -12,6 +12,7 @@ export interface VpnProfile {
   method?: string; // For shadowsocks cipher
   network?: string; // 'tcp' | 'ws' | 'grpc'
   security?: string; // 'none' | 'tls' | 'reality'
+  insecure?: boolean; // Disables TLS certificate hostname validation
   sni?: string;
   fp?: string; // uTLS fingerprint: 'chrome' | 'firefox' | 'safari' | 'ios'
   pbk?: string; // Reality public key

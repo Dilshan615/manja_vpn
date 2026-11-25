@@ -45,6 +45,14 @@ export function parseShareLink(raw: string): VpnProfile | null {
       const tag = decodeURIComponent(parsedUrl.hash.replace(/^#/, '')) || `VLESS ${server}`;
 
       const params = parsedUrl.searchParams;
+      const pbk = params.get('pbk') || params.get('publicKey') || '';
+      let security = params.get('security') || 'none';
+      if (pbk) {
+        security = 'reality';
+      }
+      const insecureParam = params.get('insecure') || params.get('allowInsecure');
+      const insecure = insecureParam !== null ? (insecureParam === '1' || insecureParam === 'true') : true;
+
       return {
         id: 'prof_' + Math.random().toString(36).substring(2, 9),
         name: tag,
@@ -53,12 +61,13 @@ export function parseShareLink(raw: string): VpnProfile | null {
         port,
         uuid,
         network: params.get('type') || 'tcp',
-        security: params.get('security') || 'none',
+        security,
+        insecure,
         sni: params.get('sni') || '',
         fp: params.get('fp') || 'chrome',
         flow: params.get('flow') || '',
-        pbk: params.get('pbk') || '',
-        sid: params.get('sid') || '',
+        pbk,
+        sid: params.get('sid') || params.get('shortId') || '',
         path: params.get('path') || '',
         host: params.get('host') || '',
         serviceName: params.get('serviceName') || '',
@@ -76,6 +85,7 @@ export function parseShareLink(raw: string): VpnProfile | null {
       const decoded = safeAtob(base64Data);
       if (decoded) {
         const json = JSON.parse(decoded);
+        const insecure = json.insecure !== undefined ? (json.insecure === true || json.insecure === '1' || json.insecure === 1) : true;
         return {
           id: 'prof_' + Math.random().toString(36).substring(2, 9),
           name: json.ps || `VMess ${json.add}`,
@@ -85,6 +95,7 @@ export function parseShareLink(raw: string): VpnProfile | null {
           uuid: json.id,
           network: json.net || 'tcp',
           security: json.tls || 'none',
+          insecure,
           sni: json.sni || json.host || '',
           fp: json.fp || 'chrome',
           path: json.path || '',
@@ -106,6 +117,8 @@ export function parseShareLink(raw: string): VpnProfile | null {
       const port = parseInt(parsedUrl.port || '443', 10);
       const tag = decodeURIComponent(parsedUrl.hash.replace(/^#/, '')) || `Trojan ${server}`;
       const params = parsedUrl.searchParams;
+      const insecureParam = params.get('insecure') || params.get('allowInsecure');
+      const insecure = insecureParam !== null ? (insecureParam === '1' || insecureParam === 'true') : true;
 
       return {
         id: 'prof_' + Math.random().toString(36).substring(2, 9),
@@ -116,6 +129,7 @@ export function parseShareLink(raw: string): VpnProfile | null {
         password,
         network: params.get('type') || 'tcp',
         security: params.get('security') || 'tls',
+        insecure,
         sni: params.get('sni') || '',
         fp: params.get('fp') || 'chrome',
         path: params.get('path') || '',

@@ -78,6 +78,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       proxyOutbound.tls = {
         enabled: true,
         server_name: profile.sni || profile.server,
+        insecure: profile.insecure !== undefined ? profile.insecure : true,
         utls: {
           enabled: true,
           fingerprint: profile.fp || 'chrome',
@@ -111,6 +112,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       proxyOutbound.tls = {
         enabled: true,
         server_name: profile.sni || profile.server,
+        insecure: profile.insecure !== undefined ? profile.insecure : true,
         utls: {
           enabled: true,
           fingerprint: profile.fp || 'chrome',
@@ -135,6 +137,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       tls: {
         enabled: true,
         server_name: profile.sni || profile.server,
+        insecure: profile.insecure !== undefined ? profile.insecure : true,
         utls: {
           enabled: true,
           fingerprint: profile.fp || 'chrome',
