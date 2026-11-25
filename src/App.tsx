@@ -423,7 +423,7 @@ export const App: React.FC = () => {
         />
 
         {/* Dynamic Content Panel */}
-        <main className="flex-1 h-full overflow-hidden flex flex-col bg-[#07090E]/60 backdrop-blur-md relative">
+        <main className="flex-1 h-full overflow-hidden flex flex-col bg-[#07090E] relative">
           <ErrorBoundary fallbackTab={() => setActiveTab('dashboard')} onErrorLog={appendLog}>
             {activeTab === 'dashboard' && (
               <div className="flex-1 p-5 overflow-y-auto flex flex-col justify-between max-w-4xl mx-auto w-full space-y-4">

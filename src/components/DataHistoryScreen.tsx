@@ -118,7 +118,7 @@ export const DataHistoryScreen: React.FC<DataHistoryScreenProps> = ({
       {/* Metric Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Total Download */}
-        <div className="p-4 rounded-2xl bg-black/40 border border-cyan-500/20 backdrop-blur-xl relative overflow-hidden shadow-[0_0_20px_rgba(0,240,255,0.05)]">
+        <div className="p-4 rounded-2xl bg-black/60 border border-cyan-500/20 relative overflow-hidden shadow-[0_0_20px_rgba(0,240,255,0.05)]">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-mono tracking-wider text-slate-400 uppercase">
               TOTAL DOWNLOAD
@@ -132,7 +132,7 @@ export const DataHistoryScreen: React.FC<DataHistoryScreenProps> = ({
         </div>
 
         {/* Total Upload */}
-        <div className="p-4 rounded-2xl bg-black/40 border border-purple-500/20 backdrop-blur-xl relative overflow-hidden shadow-[0_0_20px_rgba(139,92,246,0.05)]">
+        <div className="p-4 rounded-2xl bg-black/60 border border-purple-500/20 relative overflow-hidden shadow-[0_0_20px_rgba(139,92,246,0.05)]">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-mono tracking-wider text-slate-400 uppercase">
               TOTAL UPLOAD
@@ -146,7 +146,7 @@ export const DataHistoryScreen: React.FC<DataHistoryScreenProps> = ({
         </div>
 
         {/* Total Tunnel Duration */}
-        <div className="p-4 rounded-2xl bg-black/40 border border-emerald-500/20 backdrop-blur-xl relative overflow-hidden shadow-[0_0_20px_rgba(16,185,129,0.05)]">
+        <div className="p-4 rounded-2xl bg-black/60 border border-emerald-500/20 relative overflow-hidden shadow-[0_0_20px_rgba(16,185,129,0.05)]">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-mono tracking-wider text-slate-400 uppercase">
               TUNNEL UPTIME
@@ -160,7 +160,7 @@ export const DataHistoryScreen: React.FC<DataHistoryScreenProps> = ({
         </div>
 
         {/* Total Sessions */}
-        <div className="p-4 rounded-2xl bg-black/40 border border-amber-500/20 backdrop-blur-xl relative overflow-hidden shadow-[0_0_20px_rgba(245,158,11,0.05)]">
+        <div className="p-4 rounded-2xl bg-black/60 border border-amber-500/20 relative overflow-hidden shadow-[0_0_20px_rgba(245,158,11,0.05)]">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-mono tracking-wider text-slate-400 uppercase">
               RECORDED SESSIONS
@@ -175,7 +175,7 @@ export const DataHistoryScreen: React.FC<DataHistoryScreenProps> = ({
       </div>
 
       {/* Session History List */}
-      <div className="flex-1 flex flex-col min-h-0 bg-black/30 border border-white/5 rounded-2xl overflow-hidden backdrop-blur-xl">
+      <div className="flex-1 flex flex-col min-h-0 bg-black/60 border border-white/5 rounded-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-white/5 flex items-center justify-between">
           <h2 className="text-xs font-mono font-bold tracking-wider text-slate-300 uppercase flex items-center space-x-2">
             <Calendar className="w-3.5 h-3.5 text-slate-400" />

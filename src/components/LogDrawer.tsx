@@ -186,7 +186,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   }
 
   return (
-    <div className="fixed inset-y-11 right-0 w-80 sm:w-96 bg-[#0B0F19]/95 border-l border-amber-500/20 backdrop-blur-2xl z-40 flex flex-col shadow-[-10px_0_30px_rgba(0,0,0,0.8)] transition-all">
+    <div className="fixed inset-y-11 right-0 w-80 sm:w-96 bg-[#0B0F19] border-l border-amber-500/20 z-40 flex flex-col shadow-[-10px_0_30px_rgba(0,0,0,0.8)] transition-all">
       {content}
     </div>
   );

@@ -48,20 +48,20 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
       {/* Background cyber grid & aura */}
       <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-cyan-950/20 via-transparent to-transparent pointer-events-none" />
       <div
-        className={`absolute -top-24 -left-24 w-64 h-64 rounded-full blur-[90px] pointer-events-none transition-all duration-700 ${
-          isConnected ? 'bg-cyan-500/25' : isConnecting ? 'bg-amber-500/20' : isError ? 'bg-rose-500/20' : 'bg-purple-900/15'
+        className={`absolute -top-24 -left-24 w-64 h-64 rounded-full pointer-events-none transition-all duration-700 ${
+          isConnected ? 'bg-cyan-500/10' : isConnecting ? 'bg-amber-500/10' : isError ? 'bg-rose-500/10' : 'bg-purple-900/10'
         }`}
       />
       <div
-        className={`absolute -bottom-24 -right-24 w-64 h-64 rounded-full blur-[90px] pointer-events-none transition-all duration-700 ${
-          isConnected ? 'bg-emerald-500/20' : isConnecting ? 'bg-amber-500/15' : isError ? 'bg-rose-950/20' : 'bg-cyan-950/15'
+        className={`absolute -bottom-24 -right-24 w-64 h-64 rounded-full pointer-events-none transition-all duration-700 ${
+          isConnected ? 'bg-emerald-500/10' : isConnecting ? 'bg-amber-500/10' : isError ? 'bg-rose-950/10' : 'bg-cyan-950/10'
         }`}
       />
 
       {/* Top Protocol & Status Pill */}
       <div className="flex items-center space-x-3 mb-4 z-10">
         <div
-          className={`flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-mono tracking-wider border backdrop-blur-md transition-all ${
+          className={`flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-mono tracking-wider border transition-all ${
             isConnected
               ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
               : isConnecting
@@ -179,7 +179,7 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
         </div>
 
         {/* IP Masking Widget */}
-        <div className="flex items-center space-x-2 bg-black/40 px-3 py-1.5 rounded-lg border border-white/5 backdrop-blur-sm">
+        <div className="flex items-center space-x-2 bg-black/60 px-3 py-1.5 rounded-lg border border-white/5">
           <Globe2 className="w-3.5 h-3.5 text-cyan-400" />
           <span className="text-xs font-mono text-slate-400">IP:</span>
           <span className="text-xs font-mono text-slate-200 tracking-wider">
