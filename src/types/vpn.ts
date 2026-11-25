@@ -34,9 +34,23 @@ export interface AppSettings {
   bypassLan: boolean;
   strictRoute: boolean;
   killSwitch: boolean;
+  enableWarp: boolean;
   dnsProvider: 'cloudflare' | 'google' | 'quad9' | 'custom';
   customDns: string;
   autoConnectOnLaunch: boolean;
+}
+
+export interface DataSessionRecord {
+  id: string;
+  serverId: string;
+  serverName: string;
+  protocol: string;
+  mode: ProxyMode;
+  startTime: number;
+  endTime: number;
+  durationSecs: number;
+  totalDownloadBytes: number;
+  totalUploadBytes: number;
 }
 
 export interface VpnStatus {

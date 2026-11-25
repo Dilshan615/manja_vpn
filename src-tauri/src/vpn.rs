@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -32,6 +32,7 @@ pub struct ServerInfo {
     pub port: u16,
     pub protocol: String,
     pub mode: String,
+    pub kill_switch: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +50,8 @@ pub struct VpnManager {
     active_server: Arc<Mutex<Option<ServerInfo>>>,
     start_time: Arc<Mutex<Option<Instant>>>,
     last_error: Arc<Mutex<Option<String>>>,
+    kill_switch_enabled: Arc<AtomicBool>,
+    server_host: Arc<Mutex<String>>,
 }
 
 impl VpnManager {
@@ -60,6 +63,8 @@ impl VpnManager {
             active_server: Arc::new(Mutex::new(None)),
             start_time: Arc::new(Mutex::new(None)),
             last_error: Arc::new(Mutex::new(None)),
+            kill_switch_enabled: Arc::new(AtomicBool::new(false)),
+            server_host: Arc::new(Mutex::new(String::new())),
         }
     }
 
@@ -98,6 +103,10 @@ impl VpnManager {
         server_info: ServerInfo,
     ) -> Result<(), String> {
         let _ = self.stop(&app_handle);
+
+        let ks = server_info.kill_switch.unwrap_or(false);
+        self.kill_switch_enabled.store(ks, Ordering::SeqCst);
+        *self.server_host.lock().unwrap() = server_info.server.clone();
 
         *self.last_error.lock().unwrap() = None;
         *self.active_server.lock().unwrap() = Some(server_info.clone());
@@ -303,6 +312,8 @@ impl VpnManager {
         let child_arc = self.child_process.clone();
         let mode_clone = server_info.mode.clone();
         let process_id_clone = self.process_id.clone();
+        let kill_switch_clone = self.kill_switch_enabled.clone();
+        let server_host_clone = self.server_host.clone();
 
         std::thread::spawn(move || {
             let start = Instant::now();
@@ -317,6 +328,17 @@ impl VpnManager {
                             let err_msg = format!("sing-box core process exited with {}", status);
                             let _ = app_handle_monitor.emit_all("vpn-log", format!("[Rust:FATAL] {}", err_msg));
                             let _ = app_handle_monitor.emit_all("vpn-error", &err_msg);
+
+                            #[cfg(windows)]
+                            if kill_switch_clone.load(Ordering::SeqCst) {
+                                let host = server_host_clone.lock().unwrap().clone();
+                                set_windows_kill_switch(true, &host);
+                                let _ = app_handle_monitor.emit_all(
+                                    "vpn-log",
+                                    "[Rust:KILL_SWITCH] Tunnel closed unexpectedly. System-wide Firewall Kill Switch ENGAGED (Emulators & System traffic blocked).",
+                                );
+                            }
+
                             let mut st = state_clone.lock().unwrap();
                             *st = VpnState::Error;
                             *last_error_clone.lock().unwrap() = Some(err_msg);
@@ -424,6 +446,9 @@ impl VpnManager {
         #[cfg(windows)]
         set_windows_system_proxy(false, "");
 
+        #[cfg(windows)]
+        set_windows_kill_switch(false, "");
+
         let mut child_guard = self.child_process.lock().unwrap();
         let pid = self.process_id.swap(0, Ordering::SeqCst);
 
@@ -453,6 +478,9 @@ impl VpnManager {
     pub fn kill_all_on_exit(&self) {
         #[cfg(windows)]
         set_windows_system_proxy(false, "");
+
+        #[cfg(windows)]
+        set_windows_kill_switch(false, "");
 
         let pid = self.process_id.swap(0, Ordering::SeqCst);
         let mut child_guard = self.child_process.lock().unwrap();
@@ -590,6 +618,59 @@ pub fn set_windows_system_proxy(enable: bool, server: &str) {
     }
 
     refresh_windows_proxy_settings();
+}
+
+/// Configures or resets the Windows Firewall Kill Switch
+#[cfg(windows)]
+pub fn set_windows_kill_switch(block: bool, server: &str) {
+    if block {
+        // Remove prior rules first to prevent duplicate entries
+        let _ = Command::new("netsh")
+            .args(["advfirewall", "firewall", "delete", "rule", "name=ManjaVPN_KillSwitch_Block"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        let _ = Command::new("netsh")
+            .args(["advfirewall", "firewall", "delete", "rule", "name=ManjaVPN_KillSwitch_AllowLAN"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        // 1. Allow loopback, private RFC1918 subnets, and active VPN server endpoint
+        let mut allow_ips = "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16".to_string();
+        if !server.is_empty() {
+            allow_ips = format!("{},{}", allow_ips, server);
+        }
+
+        let _ = Command::new("netsh")
+            .args([
+                "advfirewall", "firewall", "add", "rule",
+                "name=ManjaVPN_KillSwitch_AllowLAN",
+                "dir=out", "action=allow",
+                &format!("remoteip={}", allow_ips),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        // 2. Block all other outbound traffic (enforces leak protection for emulators & system)
+        let _ = Command::new("netsh")
+            .args([
+                "advfirewall", "firewall", "add", "rule",
+                "name=ManjaVPN_KillSwitch_Block",
+                "dir=out", "action=block",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    } else {
+        let _ = Command::new("netsh")
+            .args(["advfirewall", "firewall", "delete", "rule", "name=ManjaVPN_KillSwitch_Block"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        let _ = Command::new("netsh")
+            .args(["advfirewall", "firewall", "delete", "rule", "name=ManjaVPN_KillSwitch_AllowLAN"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
 }
 
 /// Resolves working execution directory and target sing-box executable for both dev and release builds.

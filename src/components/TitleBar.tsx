@@ -1,14 +1,41 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { appWindow } from '@tauri-apps/api/window';
-import { Minus, Square, X, Shield, Terminal, Settings2 } from 'lucide-react';
+import { Minus, Square, Copy, X, Shield } from 'lucide-react';
+import { VpnStatus } from '../types/vpn';
 
 interface TitleBarProps {
-  onToggleDrawer: (tab: 'servers' | 'settings' | 'logs') => void;
-  activeDrawer: string | null;
+  status: VpnStatus;
   mode: string;
 }
 
-export const TitleBar: React.FC<TitleBarProps> = ({ onToggleDrawer, activeDrawer, mode }) => {
+export const TitleBar: React.FC<TitleBarProps> = ({ status, mode }) => {
+  const [isMax, setIsMax] = useState<boolean>(false);
+
+  useEffect(() => {
+    const checkMaximized = async () => {
+      try {
+        const m = await appWindow.isMaximized();
+        setIsMax(m);
+      } catch {
+        // Outside Tauri
+      }
+    };
+    checkMaximized();
+
+    const unlisten = appWindow.onResized(async () => {
+      try {
+        const m = await appWindow.isMaximized();
+        setIsMax(m);
+      } catch {
+        // Outside Tauri
+      }
+    });
+
+    return () => {
+      unlisten.then((fn) => fn()).catch(() => {});
+    };
+  }, []);
+
   const handleMinimize = async () => {
     try {
       await appWindow.minimize();
@@ -19,12 +46,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({ onToggleDrawer, activeDrawer
 
   const handleMaximize = async () => {
     try {
-      const isMax = await appWindow.isMaximized();
-      if (isMax) {
-        await appWindow.unmaximize();
-      } else {
-        await appWindow.maximize();
-      }
+      await appWindow.toggleMaximize();
+      const m = await appWindow.isMaximized();
+      setIsMax(m);
     } catch (e) {
       console.error(e);
     }
@@ -38,6 +62,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({ onToggleDrawer, activeDrawer
     }
   };
 
+  const isConnected = status.state === 'Connected';
+  const isConnecting = status.state === 'Connecting';
+
   return (
     <div
       data-tauri-drag-region
@@ -45,60 +72,36 @@ export const TitleBar: React.FC<TitleBarProps> = ({ onToggleDrawer, activeDrawer
     >
       {/* Brand & Status Indicator */}
       <div className="flex items-center space-x-2.5 pointer-events-none">
-        <div className="relative flex items-center justify-center w-7 h-7 rounded-lg bg-cyan-950/60 border border-cyan-500/30 text-cyan-400 shadow-[0_0_12px_rgba(0,240,255,0.25)]">
-          <Shield className="w-4 h-4 text-cyan-300 animate-pulse" />
-          <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-cyan-400 ring-2 ring-black animate-ping" />
+        <div className="relative flex items-center justify-center w-6 h-6 rounded-lg bg-cyan-950/60 border border-cyan-500/30 text-cyan-400">
+          <Shield className="w-3.5 h-3.5 text-cyan-300" />
         </div>
-        <div className="flex flex-col">
+        <div className="flex items-center space-x-2">
           <span className="text-xs font-black tracking-widest bg-gradient-to-r from-cyan-400 via-sky-300 to-purple-400 bg-clip-text text-transparent">
             MANJA // VPN
           </span>
-          <span className="text-[9px] font-mono tracking-wider text-slate-400 uppercase -mt-0.5">
-            NEURAL PROXY [{mode.toUpperCase()}]
+          <span className="text-[9px] font-mono tracking-wider text-slate-400 uppercase px-1.5 py-0.5 rounded bg-black/40 border border-white/5">
+            {mode.toUpperCase()}
           </span>
         </div>
       </div>
 
-      {/* Center Navigation Shortcuts */}
-      <div className="flex items-center space-x-1" data-tauri-drag-region="false">
-        <button
-          onClick={() => onToggleDrawer('servers')}
-          className={`px-2.5 py-1 text-xs font-mono rounded-md border transition-all flex items-center space-x-1.5 ${
-            activeDrawer === 'servers'
-              ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-[0_0_10px_rgba(0,240,255,0.2)]'
-              : 'bg-black/30 text-slate-400 border-white/5 hover:text-cyan-400 hover:border-cyan-500/30'
+      {/* Center Status / Server Indicator */}
+      <div className="hidden sm:flex items-center space-x-2 pointer-events-none font-mono text-[11px]">
+        <span
+          className={`w-2 h-2 rounded-full ${
+            isConnected
+              ? 'bg-emerald-400 animate-pulse'
+              : isConnecting
+              ? 'bg-amber-400 animate-ping'
+              : 'bg-slate-600'
           }`}
-        >
-          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-          <span>SERVERS</span>
-        </button>
-
-        <button
-          onClick={() => onToggleDrawer('settings')}
-          className={`px-2.5 py-1 text-xs font-mono rounded-md border transition-all flex items-center space-x-1.5 ${
-            activeDrawer === 'settings'
-              ? 'bg-purple-500/20 text-purple-300 border-purple-500/50 shadow-[0_0_10px_rgba(139,92,246,0.2)]'
-              : 'bg-black/30 text-slate-400 border-white/5 hover:text-purple-400 hover:border-purple-500/30'
-          }`}
-        >
-          <Settings2 className="w-3 h-3" />
-          <span>CONFIG</span>
-        </button>
-
-        <button
-          onClick={() => onToggleDrawer('logs')}
-          className={`px-2.5 py-1 text-xs font-mono rounded-md border transition-all flex items-center space-x-1.5 ${
-            activeDrawer === 'logs'
-              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.2)]'
-              : 'bg-black/30 text-slate-400 border-white/5 hover:text-emerald-400 hover:border-emerald-500/30'
-          }`}
-        >
-          <Terminal className="w-3 h-3" />
-          <span>CONSOLE</span>
-        </button>
+        />
+        <span className="text-slate-300">
+          {status.active_server ? status.active_server.name : 'NO GATEWAY SELECTED'}
+        </span>
       </div>
 
-      {/* Windows Controls */}
+      {/* Window Controls */}
       <div className="flex items-center space-x-1" data-tauri-drag-region="false">
         <button
           onClick={handleMinimize}
@@ -110,14 +113,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({ onToggleDrawer, activeDrawer
         <button
           onClick={handleMaximize}
           className="w-8 h-7 flex items-center justify-center rounded text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-          title="Maximize/Restore"
+          title={isMax ? 'Restore Down' : 'Maximize / Full Screen'}
         >
-          <Square className="w-3 h-3" />
+          {isMax ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
         </button>
         <button
           onClick={handleClose}
           className="w-8 h-7 flex items-center justify-center rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/20 transition-colors"
-          title="Close (terminates core)"
+          title="Close application"
         >
           <X className="w-3.5 h-3.5" />
         </button>

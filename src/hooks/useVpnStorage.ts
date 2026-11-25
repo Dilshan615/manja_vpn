@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { VpnProfile, AppSettings } from '../types/vpn';
+import { VpnProfile, AppSettings, DataSessionRecord } from '../types/vpn';
 
 const DEFAULT_SETTINGS: AppSettings = {
   mode: 'system_proxy',
@@ -9,6 +9,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   bypassLan: true,
   strictRoute: false,
   killSwitch: false,
+  enableWarp: true,
   dnsProvider: 'cloudflare',
   customDns: '',
   autoConnectOnLaunch: false,
@@ -121,6 +122,36 @@ export function useVpnStorage() {
     }
   }, [settings]);
 
+  const [history, setHistory] = useState<DataSessionRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('manja_vpn_history');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('manja_vpn_history', JSON.stringify(history));
+    } catch (e) {
+      console.error(e);
+    }
+  }, [history]);
+
+  const addSessionRecord = (record: DataSessionRecord) => {
+    setHistory((prev) => [record, ...prev.slice(0, 99)]);
+  };
+
+  const clearHistory = () => {
+    setHistory([]);
+    try {
+      localStorage.removeItem('manja_vpn_history');
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
   const addProfile = (newProfile: VpnProfile) => {
     setProfiles((prev) => [newProfile, ...prev]);
     setActiveProfileId(newProfile.id);
@@ -155,5 +186,8 @@ export function useVpnStorage() {
     updateProfileLatency,
     settings,
     updateSettings,
+    history,
+    addSessionRecord,
+    clearHistory,
   };
 }

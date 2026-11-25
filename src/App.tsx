@@ -2,15 +2,17 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import { listen } from '@tauri-apps/api/event';
 import { TitleBar } from './components/TitleBar';
+import { Sidebar, ActiveTab } from './components/Sidebar';
 import { HeroConnectionHub } from './components/HeroConnectionHub';
 import { LiveTelemetry } from './components/LiveTelemetry';
 import { ServerDrawer } from './components/ServerDrawer';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { LogDrawer } from './components/LogDrawer';
+import { DataHistoryScreen } from './components/DataHistoryScreen';
 import { useVpnStorage } from './hooks/useVpnStorage';
 import { parseShareLink } from './utils/linkParser';
 import { generateSingBoxConfig } from './utils/configGenerator';
-import { VpnStatus, TrafficDataPoint } from './types/vpn';
+import { VpnStatus, TrafficDataPoint, DataSessionRecord } from './types/vpn';
 import { Wifi, Cpu, ShieldCheck } from 'lucide-react';
 
 export const App: React.FC = () => {
@@ -23,9 +25,13 @@ export const App: React.FC = () => {
     updateProfileLatency,
     settings,
     updateSettings,
+    history,
+    addSessionRecord,
+    clearHistory,
   } = useVpnStorage();
 
-  const [activeDrawer, setActiveDrawer] = useState<'servers' | 'settings' | 'logs' | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
   const [logs, setLogs] = useState<string[]>([
     `[System] Manja VPN Client initialized at ${new Date().toLocaleTimeString()}`,
     `[System] Ready. Click INITIALIZE / CONNECT to start proxy gateway.`,
@@ -42,6 +48,12 @@ export const App: React.FC = () => {
   const [trafficHistory, setTrafficHistory] = useState<TrafficDataPoint[]>([]);
   const [publicIp, setPublicIp] = useState<string>('Checking...');
   const [isIpMasked, setIsIpMasked] = useState<boolean>(true);
+
+  // Session data accumulation refs
+  const sessionStartTimeRef = useRef<number | null>(null);
+  const accumulatedDownRef = useRef<number>(0);
+  const accumulatedUpRef = useRef<number>(0);
+  const prevStatusStateRef = useRef<string>('Disconnected');
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) || null;
   const statusRef = useRef(status);
@@ -83,12 +95,42 @@ export const App: React.FC = () => {
     let unlistenState: (() => void) | null = null;
     let unlistenError: (() => void) | null = null;
     let unlistenLog: (() => void) | null = null;
+    let unlistenIp: (() => void) | null = null;
 
     listen<VpnStatus>('vpn-state-changed', (event) => {
       if (event.payload) {
+        const nextState = event.payload.state;
+        const prevState = prevStatusStateRef.current;
+        prevStatusStateRef.current = nextState;
+
         setStatus(event.payload);
-        if (event.payload.state === 'Connected') {
+
+        // Session start
+        if (nextState === 'Connected' && prevState !== 'Connected') {
+          sessionStartTimeRef.current = Date.now();
+          accumulatedDownRef.current = 0;
+          accumulatedUpRef.current = 0;
           setTimeout(fetchPublicIp, 1200);
+        }
+
+        // Session ended
+        if (prevState === 'Connected' && nextState !== 'Connected') {
+          const startTime = sessionStartTimeRef.current || Date.now() - 5000;
+          const durationSecs = Math.max(1, Math.round((Date.now() - startTime) / 1000));
+          const sessionRecord: DataSessionRecord = {
+            id: 'sess_' + Math.random().toString(36).substring(2, 9),
+            serverId: event.payload.active_server?.id || activeProfileId || 'unknown',
+            serverName: event.payload.active_server?.name || activeProfile?.name || 'Direct / Fallback',
+            protocol: event.payload.active_server?.protocol || activeProfile?.protocol || 'vless',
+            mode: settings.mode,
+            startTime,
+            endTime: Date.now(),
+            durationSecs,
+            totalDownloadBytes: accumulatedDownRef.current,
+            totalUploadBytes: accumulatedUpRef.current,
+          };
+          addSessionRecord(sessionRecord);
+          sessionStartTimeRef.current = null;
         }
       }
     }).then((unsub) => {
@@ -125,8 +167,10 @@ export const App: React.FC = () => {
     listen<string>('vpn-verified-ip', (event) => {
       if (event.payload) {
         setPublicIp(event.payload);
-        appendLog(`[Telemetry] Exit IP confirmed: ${event.payload}`);
+        appendLog(`[Telemetry] Exit IP verified: ${event.payload}`);
       }
+    }).then((unsub) => {
+      unlistenIp = unsub;
     }).catch((err) => {
       appendLog(`[IPC Listener Error] vpn-verified-ip: ${String(err)}`);
     });
@@ -142,8 +186,9 @@ export const App: React.FC = () => {
       if (unlistenState) unlistenState();
       if (unlistenError) unlistenError();
       if (unlistenLog) unlistenLog();
+      if (unlistenIp) unlistenIp();
     };
-  }, [fetchPublicIp, appendLog]);
+  }, [fetchPublicIp, appendLog, activeProfileId, activeProfile, settings.mode, addSessionRecord]);
 
   // Sync VPN status polling for uptime and state integrity
   useEffect(() => {
@@ -171,8 +216,14 @@ export const App: React.FC = () => {
         ws.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);
-            const up = Math.round(data.up / 1024);
-            const down = Math.round(data.down / 1024);
+            const upBytes = data.up || 0;
+            const downBytes = data.down || 0;
+
+            accumulatedDownRef.current += downBytes;
+            accumulatedUpRef.current += upBytes;
+
+            const up = Math.round(upBytes / 1024);
+            const down = Math.round(downBytes / 1024);
             setUploadSpeed(up);
             setDownloadSpeed(down);
             setTrafficHistory((prev) => [
@@ -190,8 +241,14 @@ export const App: React.FC = () => {
               try {
                 const res = await fetch(`http://127.0.0.1:${port}/traffic`);
                 const data = await res.json();
-                const up = Math.round((data.up || 0) / 1024);
-                const down = Math.round((data.down || 0) / 1024);
+                const upBytes = data.up || 0;
+                const downBytes = data.down || 0;
+
+                accumulatedDownRef.current += downBytes;
+                accumulatedUpRef.current += upBytes;
+
+                const up = Math.round(upBytes / 1024);
+                const down = Math.round(downBytes / 1024);
                 setUploadSpeed(up);
                 setDownloadSpeed(down);
                 setTrafficHistory((prev) => [
@@ -220,7 +277,7 @@ export const App: React.FC = () => {
     };
   }, [status.state, settings.clashApiPort]);
 
-  // Connect / Disconnect Handler with Synchronous Immediate Log Feedback
+  // Connect / Disconnect Handler
   const handleConnectToggle = async () => {
     appendLog(`[UI] Connect button clicked (current state: ${status.state})...`);
 
@@ -237,16 +294,16 @@ export const App: React.FC = () => {
     }
 
     if (!activeProfile) {
-      appendLog('[UI WARN] No server profile selected. Opening server drawer.');
+      appendLog('[UI WARN] No server profile selected. Switching to servers tab.');
       alert('Please select or import a server node profile first.');
-      setActiveDrawer('servers');
+      setActiveTab('servers');
       return;
     }
 
     // Set connecting state immediately in frontend
     setStatus((prev) => ({ ...prev, state: 'Connecting', error_message: null }));
     appendLog(`[UI] Active profile: "${activeProfile.name}" [${activeProfile.protocol.toUpperCase()}] -> ${activeProfile.server}:${activeProfile.port}`);
-    appendLog(`[UI] Operating Mode: ${settings.mode.toUpperCase()} (Bypass LAN: ${settings.bypassLan}, DNS: ${settings.dnsProvider.toUpperCase()})`);
+    appendLog(`[UI] Operating Mode: ${settings.mode.toUpperCase()} (Bypass LAN: ${settings.bypassLan}, DNS: ${settings.dnsProvider.toUpperCase()}, WARP: ${settings.enableWarp})`);
 
     try {
       appendLog('[UI] Generating sing-box v1.14 configuration structure...');
@@ -260,39 +317,44 @@ export const App: React.FC = () => {
         port: activeProfile.port,
         protocol: activeProfile.protocol,
         mode: settings.mode,
+        kill_switch: settings.killSwitch,
       };
 
       appendLog('[UI] Invoking Tauri Rust command `start_vpn`...');
       await invoke('start_vpn', { configJson, serverInfo });
       appendLog('[UI] `start_vpn` IPC invocation dispatched successfully.');
-      setTimeout(fetchPublicIp, 3500);
     } catch (err: any) {
-      const errStr = String(err);
-      appendLog(`[UI ERROR] invoke('start_vpn') rejected: ${errStr}`);
+      const errorStr = String(err);
+      appendLog(`[UI ERROR] Failed to start VPN: ${errorStr}`);
       setStatus((prev) => ({
         ...prev,
         state: 'Error',
-        error_message: errStr,
+        error_message: errorStr,
       }));
     }
   };
 
-  // Ping Profile
-  const handlePingProfile = async (profile: typeof profiles[0]) => {
+  // Ping Server Helper
+  const handlePingProfile = async (profile: any) => {
     try {
       const latency = await invoke<number>('ping_server', {
         address: profile.server,
         port: profile.port,
       });
       updateProfileLatency(profile.id, latency);
-    } catch {
+      return latency;
+    } catch (e) {
       updateProfileLatency(profile.id, 999);
+      return 999;
     }
   };
 
-  const handlePingAll = () => {
-    appendLog('[UI] Measuring latency for all profiles...');
-    profiles.forEach((p) => handlePingProfile(p));
+  const handlePingAll = async () => {
+    appendLog('[System] Initiating latency diagnostic for all configured gateways...');
+    for (const p of profiles) {
+      await handlePingProfile(p);
+    }
+    appendLog('[System] Ping diagnostics completed across all nodes.');
   };
 
   // Import from clipboard
@@ -303,7 +365,7 @@ export const App: React.FC = () => {
       if (parsed) {
         addProfile(parsed);
         handlePingProfile(parsed);
-        setActiveDrawer('servers');
+        setActiveTab('servers');
         appendLog(`[UI] Successfully imported profile: "${parsed.name}" (${parsed.protocol.toUpperCase()})`);
       } else {
         alert('Invalid share link format. Supported: vless://, vmess://, trojan://, ss://, sing-box JSON');
@@ -316,104 +378,125 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-[#07090E] text-slate-100 font-sans select-none relative">
-      {/* Frameless Cyberpunk Custom Window Bar */}
-      <TitleBar
-        onToggleDrawer={(tab) => setActiveDrawer(activeDrawer === tab ? null : tab)}
-        activeDrawer={activeDrawer}
-        mode={settings.mode}
-      />
+      {/* Frameless Cyberpunk Custom TitleBar */}
+      <TitleBar status={status} mode={settings.mode} />
 
-      {/* Main Dashboard Container */}
-      <main className="flex-1 mt-11 p-5 overflow-y-auto flex flex-col justify-between max-w-4xl mx-auto w-full space-y-4">
-        {/* Active Node Quick Banner */}
-        <div className="flex items-center justify-between px-4 py-2.5 rounded-xl glass-panel border border-cyan-500/10">
-          <div className="flex items-center space-x-3">
-            <div className="p-2 rounded-lg bg-cyan-950/40 border border-cyan-500/20 text-cyan-400">
-              <Wifi className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="text-[10px] font-mono text-slate-400 uppercase tracking-widest">
-                ACTIVE GATEWAY
-              </div>
-              <div className="text-xs font-bold font-mono text-slate-200">
-                {activeProfile ? activeProfile.name : 'NO SERVER SELECTED'}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center space-x-2">
-            <button
-              onClick={() => setActiveDrawer('servers')}
-              className="text-xs font-mono px-3 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 transition-all"
-            >
-              CHANGE NODE
-            </button>
-          </div>
-        </div>
-
-        {/* Central Hero Connection Hub */}
-        <HeroConnectionHub
+      {/* Main Layout: Collapsible Sidebar + Dynamic View Area */}
+      <div className="flex flex-1 mt-11 h-[calc(100vh-2.75rem)] overflow-hidden">
+        {/* Modern Collapsible Left Sidebar */}
+        <Sidebar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          collapsed={isSidebarCollapsed}
+          onToggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
           status={status}
-          activeProfile={activeProfile}
-          onConnectToggle={handleConnectToggle}
-          publicIp={publicIp}
-          isIpMasked={isIpMasked}
-          onToggleIpMask={() => setIsIpMasked(!isIpMasked)}
-          onOpenLogs={() => setActiveDrawer('logs')}
+          serverCount={profiles.length}
         />
 
-        {/* Live Telemetry Data Gauges & Sparkline */}
-        <LiveTelemetry
-          uploadSpeed={uploadSpeed}
-          downloadSpeed={downloadSpeed}
-          history={trafficHistory}
-        />
+        {/* Dynamic Content Panel */}
+        <main className="flex-1 h-full overflow-hidden flex flex-col bg-[#07090E]/60 backdrop-blur-md relative">
+          {activeTab === 'dashboard' && (
+            <div className="flex-1 p-5 overflow-y-auto flex flex-col justify-between max-w-4xl mx-auto w-full space-y-4">
+              {/* Active Node Quick Banner */}
+              <div className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-black/40 border border-cyan-500/10 shadow-[0_0_15px_rgba(0,240,255,0.03)]">
+                <div className="flex items-center space-x-3">
+                  <div className="p-2 rounded-xl bg-cyan-950/40 border border-cyan-500/20 text-cyan-400">
+                    <Wifi className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-mono text-slate-400 uppercase tracking-widest">
+                      ACTIVE GATEWAY
+                    </div>
+                    <div className="text-xs font-bold font-mono text-slate-200">
+                      {activeProfile ? activeProfile.name : 'NO SERVER SELECTED'}
+                    </div>
+                  </div>
+                </div>
 
-        {/* Bottom Status Bar */}
-        <footer className="flex items-center justify-between text-[11px] font-mono text-slate-400 px-2 pt-1 border-t border-white/5">
-          <div className="flex items-center space-x-4">
-            <span className="flex items-center space-x-1">
-              <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-              <span>CORE: SING-BOX v1.14</span>
-            </span>
-            <span className="flex items-center space-x-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
-              <span>DNS: {settings.dnsProvider.toUpperCase()}</span>
-            </span>
-          </div>
-          <div>MANJA NEURAL ENGINE 2030 // HIGH PERFORMANCE</div>
-        </footer>
-      </main>
+                <div className="flex items-center space-x-2">
+                  <button
+                    onClick={() => setActiveTab('servers')}
+                    className="text-xs font-mono px-3 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 transition-all"
+                  >
+                    CHANGE NODE
+                  </button>
+                </div>
+              </div>
 
-      {/* Drawers / Side Panels */}
-      <ServerDrawer
-        profiles={profiles}
-        activeProfileId={activeProfileId}
-        onSelectProfile={(id) => {
-          setActiveProfileId(id);
-          setActiveDrawer(null);
-          appendLog(`[UI] Active profile changed to: "${profiles.find((p) => p.id === id)?.name}"`);
-        }}
-        onImportClipboard={handleImportClipboard}
-        onDeleteProfile={removeProfile}
-        onPingAll={handlePingAll}
-        isOpen={activeDrawer === 'servers'}
-        onClose={() => setActiveDrawer(null)}
-      />
+              {/* Central Hero Connection Hub */}
+              <HeroConnectionHub
+                status={status}
+                activeProfile={activeProfile}
+                onConnectToggle={handleConnectToggle}
+                publicIp={publicIp}
+                isIpMasked={isIpMasked}
+                onToggleIpMask={() => setIsIpMasked(!isIpMasked)}
+                onOpenLogs={() => setActiveTab('logs')}
+              />
 
-      <SettingsDrawer
-        settings={settings}
-        onUpdateSettings={updateSettings}
-        isOpen={activeDrawer === 'settings'}
-        onClose={() => setActiveDrawer(null)}
-      />
+              {/* Live Telemetry Data Gauges & Sparkline */}
+              <LiveTelemetry
+                uploadSpeed={uploadSpeed}
+                downloadSpeed={downloadSpeed}
+                history={trafficHistory}
+              />
 
-      <LogDrawer
-        logs={logs}
-        onClearLogs={() => setLogs([])}
-        isOpen={activeDrawer === 'logs'}
-        onClose={() => setActiveDrawer(null)}
-      />
+              {/* Bottom Status Bar */}
+              <footer className="flex items-center justify-between text-[11px] font-mono text-slate-400 px-2 pt-1 border-t border-white/5">
+                <div className="flex items-center space-x-4">
+                  <span className="flex items-center space-x-1">
+                    <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>CORE: SING-BOX v1.14</span>
+                  </span>
+                  <span className="flex items-center space-x-1">
+                    <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
+                    <span>DNS: {settings.dnsProvider.toUpperCase()}</span>
+                  </span>
+                </div>
+                <div>MANJA NEURAL ENGINE 2030 // HIGH PERFORMANCE</div>
+              </footer>
+            </div>
+          )}
+
+          {activeTab === 'servers' && (
+            <ServerDrawer
+              embedded
+              profiles={profiles}
+              activeProfileId={activeProfileId}
+              onSelectProfile={(id) => {
+                setActiveProfileId(id);
+                appendLog(`[UI] Active profile changed to: "${profiles.find((p) => p.id === id)?.name}"`);
+              }}
+              onImportClipboard={handleImportClipboard}
+              onDeleteProfile={removeProfile}
+              onPingAll={handlePingAll}
+            />
+          )}
+
+          {activeTab === 'config' && (
+            <SettingsDrawer
+              embedded
+              settings={settings}
+              onUpdateSettings={updateSettings}
+            />
+          )}
+
+          {activeTab === 'history' && (
+            <DataHistoryScreen
+              history={history}
+              onClearHistory={clearHistory}
+            />
+          )}
+
+          {activeTab === 'logs' && (
+            <LogDrawer
+              embedded
+              logs={logs}
+              onClearLogs={() => setLogs([])}
+            />
+          )}
+        </main>
+      </div>
     </div>
   );
 };

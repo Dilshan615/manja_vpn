@@ -211,6 +211,54 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     },
   ];
 
+  // Cloudflare WARP Endpoint & Gemini AI / Google Routing
+  const endpoints: any[] = [];
+  const geminiDomains = [
+    'generativelanguage.googleapis.com',
+    'gemini.google.com',
+    'ai.google.dev',
+    'makersuite.google.com',
+    'alkalimakersuite-pa.clients6.google.com',
+    'deepmind.google',
+    'bard.google.com',
+    'antigravity.google.com',
+    'antigravity.dev',
+    'googleapis.com',
+    'google.com',
+    'gstatic.com',
+    'googleusercontent.com',
+  ];
+
+  if (settings.enableWarp) {
+    endpoints.push({
+      type: 'wireguard',
+      tag: 'warp-ep',
+      address: ['172.16.0.2/32'],
+      private_key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      peers: [
+        {
+          address: '162.159.192.1',
+          port: 2408,
+          public_key: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
+          allowed_ips: ['0.0.0.0/0'],
+        },
+      ],
+      detour: 'proxy',
+    });
+
+    routeRules.push({
+      domain_suffix: geminiDomains,
+      action: 'route',
+      outbound: 'warp-ep',
+    });
+  } else {
+    routeRules.push({
+      domain_suffix: geminiDomains,
+      action: 'route',
+      outbound: 'proxy',
+    });
+  }
+
   if (settings.bypassLan) {
     routeRules.push({
       ip_is_private: true,
@@ -249,6 +297,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     },
     inbounds,
     outbounds,
+    endpoints: endpoints.length > 0 ? endpoints : undefined,
     route: {
       default_domain_resolver: 'local-dns',
       rules: routeRules,
