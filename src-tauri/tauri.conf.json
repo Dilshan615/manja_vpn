@@ -33,7 +33,8 @@
         "maximize": true,
         "minimize": true,
         "unmaximize": true,
-        "startDragging": true
+        "startDragging": true,
+        "setFocus": true
       }
     },
     "bundle": {
@@ -81,7 +82,7 @@
         "resizable": true,
         "fullscreen": false,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
         "center": true
       }
     ]

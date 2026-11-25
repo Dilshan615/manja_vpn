@@ -59,12 +59,41 @@ fn create_system_tray() -> SystemTray {
 }
 
 fn main() {
+    // 1. Crash Hook: Catch any panic in Rust and dump to crash_log.txt
+    std::panic::set_hook(Box::new(|panic_info| {
+        let location = panic_info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".to_string());
+        let payload = if let Some(s) = panic_info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = panic_info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "Non-string panic payload".to_string()
+        };
+        let log = format!(
+            "Timestamp: {:?}\nLocation: {}\nPanic Payload: {}\n",
+            std::time::SystemTime::now(),
+            location,
+            payload
+        );
+        let _ = std::fs::write("crash_log.txt", &log);
+        eprintln!("{}", log);
+    }));
+
+    // 2. Prevent Windows WebView2 GPU / Composition crashes on clicks
+    std::env::set_var(
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "--disable-gpu-compositing --disable-features=RendererCodeIntegrity"
+    );
+
     let vpn_manager = Arc::new(VpnManager::new());
     let vpn_for_exit = vpn_manager.clone();
 
     let system_tray = create_system_tray();
 
-    let app = tauri::Builder::default()
+    let app = match tauri::Builder::default()
         .manage(AppState {
             vpn: vpn_manager.clone(),
         })
@@ -89,9 +118,10 @@ fn main() {
                     let _ = app.emit_all("tray-toggle-vpn", ());
                 }
                 "quit" => {
-                    let state = app.state::<AppState>();
-                    let _ = state.vpn.stop(app);
-                    state.vpn.kill_all_on_exit();
+                    if let Some(state) = app.try_state::<AppState>() {
+                        let _ = state.vpn.stop(app);
+                        state.vpn.kill_all_on_exit();
+                    }
                     std::process::exit(0);
                 }
                 _ => {}
@@ -111,7 +141,15 @@ fn main() {
             ping_server
         ])
         .build(tauri::generate_context!())
-        .expect("error while building tauri application");
+    {
+        Ok(app) => app,
+        Err(e) => {
+            let msg = format!("Critical Error initializing Tauri: {}", e);
+            let _ = std::fs::write("crash_log.txt", &msg);
+            eprintln!("{}", msg);
+            return;
+        }
+    };
 
     app.run(move |_app_handle, event| {
         if let RunEvent::Exit = event {
