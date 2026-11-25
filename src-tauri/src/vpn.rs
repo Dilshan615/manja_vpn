@@ -353,9 +353,35 @@ impl VpnManager {
                 if mode_clone == "system_proxy" {
                     let _ = app_handle_monitor.emit_all(
                         "vpn-log",
-                        "[Rust] Enabling Windows Internet Settings System Proxy on 127.0.0.1:2080",
+                        "[Rust] Configuring Windows Internet Settings System Proxy on 127.0.0.1:2080...",
                     );
                     set_windows_system_proxy(true, "127.0.0.1:2080");
+                    let _ = app_handle_monitor.emit_all(
+                        "vpn-log",
+                        "[Rust] Windows WinINet proxy settings refreshed & broadcasted.",
+                    );
+                }
+
+                // Real Proxy Internet Connectivity Check
+                let _ = app_handle_monitor.emit_all(
+                    "vpn-log",
+                    "[Rust] Running real end-to-end internet connectivity check through proxy...",
+                );
+
+                match check_proxy_connectivity("127.0.0.1:2080") {
+                    Ok((exit_ip, rtt_ms)) => {
+                        let _ = app_handle_monitor.emit_all(
+                            "vpn-log",
+                            format!("[Rust:VERIFIED] Real proxy connection established! Exit IP: {} (RTT: {}ms)", exit_ip, rtt_ms),
+                        );
+                        let _ = app_handle_monitor.emit_all("vpn-verified-ip", exit_ip);
+                    }
+                    Err(e) => {
+                        let _ = app_handle_monitor.emit_all(
+                            "vpn-log",
+                            format!("[Rust:WARN] Local proxy listening, but remote handshake check reported: {}", e),
+                        );
+                    }
                 }
 
                 let mut st = state_clone.lock().unwrap();
@@ -450,6 +476,91 @@ impl VpnManager {
     }
 }
 
+/// Runs an HTTP proxy probe through 127.0.0.1:2080 to verify actual internet egress
+fn check_proxy_connectivity(proxy_addr: &str) -> Result<(String, u128), String> {
+    use std::io::{Read, Write};
+    let start = Instant::now();
+    let addr: std::net::SocketAddr = proxy_addr
+        .parse()
+        .map_err(|e| format!("Invalid proxy address: {}", e))?;
+
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+        .map_err(|e| format!("Cannot connect to local proxy: {}", e))?;
+
+    stream.set_read_timeout(Some(Duration::from_secs(4))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(3))).ok();
+
+    // Standard HTTP proxy request for external IP check
+    let request = "GET http://api.ipify.org HTTP/1.1\r\nHost: api.ipify.org\r\nUser-Agent: ManjaVPN/1.0\r\nConnection: close\r\n\r\n";
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("Failed to write to proxy: {}", e))?;
+
+    let mut response = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                response.extend_from_slice(&buf[..n]);
+                if response.len() > 4096 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    let elapsed = start.elapsed().as_millis();
+    let resp_str = String::from_utf8_lossy(&response);
+    if resp_str.contains("200 OK") {
+        if let Some(body) = resp_str.split("\r\n\r\n").nth(1) {
+            let ip = body.trim().to_string();
+            if !ip.is_empty() && (ip.contains('.') || ip.contains(':')) {
+                return Ok((ip, elapsed));
+            }
+        }
+        Ok(("Verified".to_string(), elapsed))
+    } else {
+        Err(format!(
+            "Gateway returned: {}",
+            resp_str.lines().next().unwrap_or("Empty response")
+        ))
+    }
+}
+
+/// Refreshes Windows WinINet internet settings so running apps and browsers immediately adopt proxy changes
+#[cfg(windows)]
+pub fn refresh_windows_proxy_settings() {
+    #[link(name = "wininet")]
+    extern "system" {
+        fn InternetSetOptionW(
+            h_internet: *mut std::ffi::c_void,
+            dw_option: u32,
+            lp_buffer: *mut std::ffi::c_void,
+            dw_buffer_length: u32,
+        ) -> i32;
+    }
+
+    const INTERNET_OPTION_SETTINGS_CHANGED: u32 = 39;
+    const INTERNET_OPTION_REFRESH: u32 = 37;
+
+    unsafe {
+        InternetSetOptionW(
+            std::ptr::null_mut(),
+            INTERNET_OPTION_SETTINGS_CHANGED,
+            std::ptr::null_mut(),
+            0,
+        );
+        InternetSetOptionW(
+            std::ptr::null_mut(),
+            INTERNET_OPTION_REFRESH,
+            std::ptr::null_mut(),
+            0,
+        );
+    }
+}
+
 /// Configures or resets the Windows System Proxy via Windows registry keys
 #[cfg(windows)]
 pub fn set_windows_system_proxy(enable: bool, server: &str) {
@@ -477,6 +588,8 @@ pub fn set_windows_system_proxy(enable: bool, server: &str) {
             .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
+
+    refresh_windows_proxy_settings();
 }
 
 /// Resolves working execution directory and target sing-box executable for both dev and release builds.

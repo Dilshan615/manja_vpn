@@ -122,6 +122,15 @@ export const App: React.FC = () => {
       appendLog(`[IPC Listener Error] vpn-log: ${String(err)}`);
     });
 
+    listen<string>('vpn-verified-ip', (event) => {
+      if (event.payload) {
+        setPublicIp(event.payload);
+        appendLog(`[Telemetry] Exit IP confirmed: ${event.payload}`);
+      }
+    }).catch((err) => {
+      appendLog(`[IPC Listener Error] vpn-verified-ip: ${String(err)}`);
+    });
+
     const ipInterval = setInterval(() => {
       if (statusRef.current.state === 'Connected') {
         fetchPublicIp();

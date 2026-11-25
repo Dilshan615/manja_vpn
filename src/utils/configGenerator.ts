@@ -182,17 +182,17 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       address: ['172.19.0.1/30'],
       auto_route: true,
       strict_route: settings.strictRoute,
-      stack: 'system',
+      stack: 'mixed',
     });
   }
 
-  // Mixed inbound (SOCKS5/HTTP). When in System Proxy mode, sing-box can configure it directly as well.
+  // Mixed inbound (SOCKS5/HTTP). Windows System Proxy is safely managed & broadcasted by Rust
   inbounds.push({
     type: 'mixed',
     tag: 'mixed-in',
     listen: '127.0.0.1',
     listen_port: settings.socksPort || 2080,
-    set_system_proxy: settings.mode === 'system_proxy',
+    set_system_proxy: false,
   });
 
   // 4. Routing rules (sing-box 1.14 action syntax)
@@ -203,6 +203,11 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     {
       protocol: 'dns',
       action: 'hijack-dns',
+    },
+    {
+      port: 443,
+      network: 'udp',
+      action: 'reject',
     },
   ];
 
