@@ -6,7 +6,10 @@
 mod vpn;
 
 use std::sync::Arc;
-use tauri::{RunEvent, State};
+use tauri::{
+    CustomMenuItem, Manager, RunEvent, State, SystemTray, SystemTrayEvent, SystemTrayMenu,
+    SystemTrayMenuItem, WindowEvent,
+};
 use vpn::{ping_address, ServerInfo, VpnManager, VpnStatus};
 
 struct AppState {
@@ -40,13 +43,66 @@ async fn ping_server(address: String, port: u16) -> Result<u64, String> {
         .map_err(|e| e.to_string())?
 }
 
+fn create_system_tray() -> SystemTray {
+    let open = CustomMenuItem::new("open".to_string(), "Open Manja VPN");
+    let toggle = CustomMenuItem::new("toggle".to_string(), "Connect / Disconnect");
+    let quit = CustomMenuItem::new("quit".to_string(), "Exit / Quit");
+
+    let tray_menu = SystemTrayMenu::new()
+        .add_item(open)
+        .add_native_item(SystemTrayMenuItem::Separator)
+        .add_item(toggle)
+        .add_native_item(SystemTrayMenuItem::Separator)
+        .add_item(quit);
+
+    SystemTray::new().with_menu(tray_menu)
+}
+
 fn main() {
     let vpn_manager = Arc::new(VpnManager::new());
     let vpn_for_exit = vpn_manager.clone();
 
+    let system_tray = create_system_tray();
+
     let app = tauri::Builder::default()
         .manage(AppState {
             vpn: vpn_manager.clone(),
+        })
+        .system_tray(system_tray)
+        .on_system_tray_event(|app, event| match event {
+            SystemTrayEvent::LeftClick { .. } | SystemTrayEvent::DoubleClick { .. } => {
+                if let Some(window) = app.get_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            }
+            SystemTrayEvent::MenuItemClick { id, .. } => match id.as_str() {
+                "open" => {
+                    if let Some(window) = app.get_window("main") {
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                }
+                "toggle" => {
+                    let _ = app.emit_all("tray-toggle-vpn", ());
+                }
+                "quit" => {
+                    let state = app.state::<AppState>();
+                    let _ = state.vpn.stop(app);
+                    state.vpn.kill_all_on_exit();
+                    std::process::exit(0);
+                }
+                _ => {}
+            },
+            _ => {}
+        })
+        .on_window_event(|event| {
+            if let WindowEvent::CloseRequested { api, .. } = event.event() {
+                let _ = event.window().hide();
+                api.prevent_close();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             start_vpn,

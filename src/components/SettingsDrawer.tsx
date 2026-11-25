@@ -3,15 +3,29 @@ import { AppSettings } from '../types/vpn';
 import { Settings, Shield, Globe, Cpu, Radio, Lock, Zap } from 'lucide-react';
 
 interface SettingsDrawerProps {
-  settings: AppSettings;
+  settings?: AppSettings;
   onUpdateSettings: (newSettings: Partial<AppSettings>) => void;
   isOpen?: boolean;
   onClose?: () => void;
   embedded?: boolean;
 }
 
+const DEFAULT_SETTINGS: AppSettings = {
+  mode: 'system_proxy',
+  socksPort: 2080,
+  httpPort: 2081,
+  clashApiPort: 9090,
+  bypassLan: true,
+  strictRoute: false,
+  killSwitch: false,
+  enableWarp: true,
+  dnsProvider: 'cloudflare',
+  customDns: '',
+  autoConnectOnLaunch: false,
+};
+
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
-  settings,
+  settings = DEFAULT_SETTINGS,
   onUpdateSettings,
   isOpen = true,
   onClose,
@@ -19,10 +33,24 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 }) => {
   if (!isOpen && !embedded) return null;
 
-  const isTun = settings.mode === 'tun';
+  const safeSettings: AppSettings = {
+    mode: settings?.mode || 'system_proxy',
+    socksPort: settings?.socksPort || 2080,
+    httpPort: settings?.httpPort || 2081,
+    clashApiPort: settings?.clashApiPort || 9090,
+    bypassLan: settings?.bypassLan ?? true,
+    strictRoute: settings?.strictRoute ?? false,
+    killSwitch: settings?.killSwitch ?? false,
+    enableWarp: settings?.enableWarp ?? true,
+    dnsProvider: settings?.dnsProvider || 'cloudflare',
+    customDns: settings?.customDns || '',
+    autoConnectOnLaunch: settings?.autoConnectOnLaunch ?? false,
+  };
+
+  const isTun = safeSettings.mode === 'tun';
 
   const content = (
-    <div className="space-y-6">
+    <div className="space-y-6 select-none">
       {/* Header if embedded */}
       {embedded && (
         <div className="pb-4 border-b border-white/5 flex items-center justify-between">
@@ -52,7 +80,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           <button
             onClick={() => onUpdateSettings({ mode: 'tun' })}
             className={`p-4 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              settings.mode === 'tun'
+              safeSettings.mode === 'tun'
                 ? 'bg-cyan-950/40 border-cyan-400 text-cyan-300 shadow-[0_0_20px_rgba(0,240,255,0.15)]'
                 : 'bg-black/40 border-white/5 text-slate-400 hover:border-white/20'
             }`}
@@ -69,7 +97,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           <button
             onClick={() => onUpdateSettings({ mode: 'system_proxy' })}
             className={`p-4 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              settings.mode === 'system_proxy'
+              safeSettings.mode === 'system_proxy'
                 ? 'bg-purple-950/40 border-purple-400 text-purple-300 shadow-[0_0_20px_rgba(139,92,246,0.15)]'
                 : 'bg-black/40 border-white/5 text-slate-400 hover:border-white/20'
             }`}
@@ -79,7 +107,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               <Globe className="w-4 h-4 text-purple-400" />
             </div>
             <span className="text-xs text-slate-400 leading-relaxed">
-              Local SOCKS5/HTTP inbound at 127.0.0.1:{settings.socksPort}. Automatically toggles Windows Internet Settings WinINet proxy.
+              Local SOCKS5/HTTP inbound at 127.0.0.1:{safeSettings.socksPort}. Automatically toggles Windows Internet Settings WinINet proxy.
             </span>
           </button>
         </div>
@@ -102,7 +130,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           </div>
           <input
             type="checkbox"
-            checked={settings.enableWarp}
+            checked={safeSettings.enableWarp}
             onChange={(e) => onUpdateSettings({ enableWarp: e.target.checked })}
             className="accent-cyan-400 w-5 h-5 cursor-pointer flex-shrink-0"
           />
@@ -121,7 +149,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               key={provider}
               onClick={() => onUpdateSettings({ dnsProvider: provider })}
               className={`py-3 px-3 rounded-xl border text-center text-xs font-mono capitalize transition-all ${
-                settings.dnsProvider === provider
+                safeSettings.dnsProvider === provider
                   ? 'bg-purple-500/20 border-purple-400 text-purple-300 shadow-[0_0_15px_rgba(139,92,246,0.2)]'
                   : 'bg-black/40 border-white/5 text-slate-400 hover:border-white/20'
               }`}
@@ -143,7 +171,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           </div>
           <input
             type="checkbox"
-            checked={settings.bypassLan}
+            checked={safeSettings.bypassLan}
             onChange={(e) => onUpdateSettings({ bypassLan: e.target.checked })}
             className="accent-cyan-400 w-4 h-4 cursor-pointer"
           />
@@ -172,7 +200,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           <input
             type="checkbox"
             disabled={!isTun}
-            checked={isTun && settings.strictRoute}
+            checked={isTun && safeSettings.strictRoute}
             onChange={(e) => onUpdateSettings({ strictRoute: e.target.checked })}
             className="accent-cyan-400 w-4 h-4 cursor-pointer disabled:cursor-not-allowed"
           />
@@ -190,7 +218,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           </div>
           <input
             type="checkbox"
-            checked={settings.killSwitch}
+            checked={safeSettings.killSwitch}
             onChange={(e) => onUpdateSettings({ killSwitch: e.target.checked })}
             className="accent-amber-400 w-4 h-4 cursor-pointer"
           />
@@ -208,7 +236,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <span className="text-[10px] text-slate-400">MIXED PROXY:</span>
             <input
               type="number"
-              value={settings.socksPort}
+              value={safeSettings.socksPort}
               onChange={(e) => onUpdateSettings({ socksPort: parseInt(e.target.value, 10) || 2080 })}
               className="w-full mt-1 p-2.5 rounded-xl bg-black/40 border border-white/10 text-slate-200 focus:outline-none focus:border-cyan-400"
             />
@@ -217,7 +245,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <span className="text-[10px] text-slate-400">CLASH API:</span>
             <input
               type="number"
-              value={settings.clashApiPort}
+              value={safeSettings.clashApiPort}
               onChange={(e) => onUpdateSettings({ clashApiPort: parseInt(e.target.value, 10) || 9090 })}
               className="w-full mt-1 p-2.5 rounded-xl bg-black/40 border border-white/10 text-slate-200 focus:outline-none focus:border-cyan-400"
             />
@@ -250,3 +278,4 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     </div>
   );
 };
+export default SettingsDrawer;

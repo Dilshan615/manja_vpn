@@ -3,8 +3,8 @@ import { VpnProfile } from '../types/vpn';
 import { Server, Zap, Trash2, Check, Clipboard, Plus, Shield, Search } from 'lucide-react';
 
 interface ServerDrawerProps {
-  profiles: VpnProfile[];
-  activeProfileId: string | null;
+  profiles?: VpnProfile[];
+  activeProfileId?: string | null;
   onSelectProfile: (id: string) => void;
   onImportClipboard: () => void;
   onDeleteProfile: (id: string) => void;
@@ -15,8 +15,8 @@ interface ServerDrawerProps {
 }
 
 export const ServerDrawer: React.FC<ServerDrawerProps> = ({
-  profiles,
-  activeProfileId,
+  profiles = [],
+  activeProfileId = null,
   onSelectProfile,
   onImportClipboard,
   onDeleteProfile,
@@ -31,15 +31,19 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
 
   if (!isOpen && !embedded) return null;
 
-  const filteredProfiles = profiles.filter(
-    (p) =>
-      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.server.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.protocol.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const safeProfiles = Array.isArray(profiles) ? profiles : [];
+  const q = (searchQuery || '').trim().toLowerCase();
+
+  const filteredProfiles = safeProfiles.filter((p) => {
+    if (!p) return false;
+    const nameStr = (p.name || '').toLowerCase();
+    const serverStr = (p.server || '').toLowerCase();
+    const protoStr = (p.protocol || '').toLowerCase();
+    return nameStr.includes(q) || serverStr.includes(q) || protoStr.includes(q);
+  });
 
   const getLatencyBadge = (latency?: number) => {
-    if (latency === undefined) {
+    if (latency === undefined || latency === null || isNaN(latency)) {
       return (
         <span className="text-[10px] font-mono text-slate-500 bg-black/40 px-1.5 py-0.5 rounded border border-white/5">
           -- ms
@@ -67,8 +71,8 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
     );
   };
 
-  const getProtocolColor = (proto: string) => {
-    switch (proto) {
+  const getProtocolColor = (proto: string = '') => {
+    switch ((proto || '').toLowerCase()) {
       case 'vless':
         return 'text-cyan-400 border-cyan-500/40 bg-cyan-950/40';
       case 'vmess':
@@ -76,6 +80,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
       case 'trojan':
         return 'text-pink-400 border-pink-500/40 bg-pink-950/40';
       case 'shadowsocks':
+      case 'ss':
         return 'text-amber-400 border-amber-500/40 bg-amber-950/40';
       default:
         return 'text-slate-300 border-slate-600 bg-slate-800';
@@ -83,7 +88,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
   };
 
   const content = (
-    <div className="flex-1 flex flex-col h-full space-y-4">
+    <div className="flex-1 flex flex-col h-full space-y-4 select-none">
       {/* Header if embedded */}
       {embedded ? (
         <div className="pb-4 border-b border-white/5 flex items-center justify-between">
@@ -93,7 +98,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
             </div>
             <div>
               <h1 className="text-lg font-bold font-mono tracking-wider text-slate-100">
-                GATEWAY NODES & PROFILES [{profiles.length}]
+                GATEWAY NODES & PROFILES [{safeProfiles.length}]
               </h1>
               <p className="text-xs text-slate-400">
                 Select active egress proxy, import VLESS/VMess/Trojan/Shadowsocks links, or ping test
@@ -131,7 +136,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
           <div className="flex items-center space-x-2">
             <Server className="w-4 h-4 text-cyan-400" />
             <h2 className="text-sm font-bold font-mono tracking-wider text-slate-100">
-              SERVER NODES [{profiles.length}]
+              SERVER NODES [{safeProfiles.length}]
             </h2>
           </div>
           <div className="flex items-center space-x-1.5">
@@ -148,27 +153,6 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
               </button>
             )}
           </div>
-        </div>
-      )}
-
-      {/* Action Buttons if drawer */}
-      {!embedded && (
-        <div className="p-3 border-b border-white/5 grid grid-cols-2 gap-2">
-          <button
-            onClick={onImportClipboard}
-            className="flex items-center justify-center space-x-1.5 py-2 px-2.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-mono hover:bg-cyan-500/20 hover:border-cyan-400 transition-all shadow-[0_0_10px_rgba(0,240,255,0.15)]"
-          >
-            <Clipboard className="w-3.5 h-3.5" />
-            <span>PASTE LINK</span>
-          </button>
-
-          <button
-            onClick={() => setShowManual(!showManual)}
-            className="flex items-center justify-center space-x-1.5 py-2 px-2.5 rounded-lg bg-purple-500/10 border border-purple-500/30 text-purple-300 text-xs font-mono hover:bg-purple-500/20 hover:border-purple-400 transition-all shadow-[0_0_10px_rgba(139,92,246,0.15)]"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>RAW / JSON</span>
-          </button>
         </div>
       )}
 
@@ -214,9 +198,11 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
         {filteredProfiles.length === 0 ? (
           <div className="h-64 col-span-full flex flex-col items-center justify-center text-center p-6 text-slate-500 space-y-3">
             <Shield className="w-12 h-12 stroke-1 text-slate-600" />
-            <p className="text-xs font-mono">No matching nodes found.</p>
+            <p className="text-xs font-mono">
+              {safeProfiles.length === 0 ? 'No server nodes configured.' : 'No matching nodes found.'}
+            </p>
             <p className="text-[11px] text-slate-400">
-              Click &quot;PASTE LINK&quot; to import nodes from clipboard.
+              Click &quot;PASTE LINK&quot; to import VLESS / VMess nodes from clipboard.
             </p>
           </div>
         ) : (
@@ -240,7 +226,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
                           p.protocol
                         )}`}
                       >
-                        {p.protocol}
+                        {p.protocol || 'PROXY'}
                       </span>
                       {p.security && p.security !== 'none' && (
                         <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-purple-950/50 text-purple-300 border border-purple-500/30">
@@ -249,10 +235,10 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
                       )}
                     </div>
                     <h3 className="text-xs font-bold text-slate-200 truncate group-hover:text-cyan-300 transition-colors">
-                      {p.name}
+                      {p.name || 'Unnamed Gateway'}
                     </h3>
                     <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
-                      {p.server}:{p.port}
+                      {p.server || '0.0.0.0'}:{p.port || 443}
                     </div>
                   </div>
 
@@ -296,3 +282,4 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
     </div>
   );
 };
+export default ServerDrawer;

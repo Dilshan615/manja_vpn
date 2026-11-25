@@ -18,8 +18,8 @@ interface SidebarProps {
   onSelectTab: (tab: ActiveTab) => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
-  status: VpnStatus;
-  serverCount: number;
+  status?: VpnStatus;
+  serverCount?: number;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -28,10 +28,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsed,
   onToggleCollapse,
   status,
-  serverCount,
+  serverCount = 0,
 }) => {
-  const isConnected = status.state === 'Connected';
-  const isConnecting = status.state === 'Connecting';
+  const isConnected = status?.state === 'Connected';
+  const isConnecting = status?.state === 'Connecting';
 
   const navItems = [
     {
@@ -45,7 +45,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'servers' as ActiveTab,
       label: 'SERVER NODES',
       icon: Server,
-      badge: serverCount,
+      badge: typeof serverCount === 'number' ? serverCount : 0,
       color: 'text-purple-400',
       activeBg: 'bg-purple-500/15 border-purple-400/40 text-purple-300 shadow-[0_0_15px_rgba(139,92,246,0.15)]',
     },
@@ -174,11 +174,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             />
             {!collapsed && (
               <span className="text-[11px] font-mono font-bold tracking-wider uppercase">
-                {status.state}
+                {status?.state || 'Disconnected'}
               </span>
             )}
           </div>
-          {!collapsed && isConnected && (
+          {!collapsed && isConnected && status?.uptime_secs !== undefined && (
             <span className="text-[10px] font-mono text-emerald-400 font-bold">
               {Math.floor(status.uptime_secs / 60)}m {status.uptime_secs % 60}s
             </span>
@@ -188,3 +188,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </aside>
   );
 };
+export default Sidebar;

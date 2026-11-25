@@ -38,7 +38,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ status, mode }) => {
 
   const handleMinimize = async () => {
     try {
-      await appWindow.minimize();
+      await appWindow.hide();
     } catch (e) {
       console.error(e);
     }
@@ -56,7 +56,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ status, mode }) => {
 
   const handleClose = async () => {
     try {
-      await appWindow.close();
+      await appWindow.hide();
     } catch (e) {
       console.error(e);
     }

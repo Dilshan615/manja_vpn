@@ -9,6 +9,7 @@ import { ServerDrawer } from './components/ServerDrawer';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { LogDrawer } from './components/LogDrawer';
 import { DataHistoryScreen } from './components/DataHistoryScreen';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { useVpnStorage } from './hooks/useVpnStorage';
 import { parseShareLink } from './utils/linkParser';
 import { generateSingBoxConfig } from './utils/configGenerator';
@@ -58,6 +59,8 @@ export const App: React.FC = () => {
   const activeProfile = profiles.find((p) => p.id === activeProfileId) || null;
   const statusRef = useRef(status);
   statusRef.current = status;
+
+  const handleConnectToggleRef = useRef<() => void>();
 
   // Append log helper that works synchronously
   const appendLog = useCallback((msg: string) => {
@@ -175,6 +178,27 @@ export const App: React.FC = () => {
       appendLog(`[IPC Listener Error] vpn-verified-ip: ${String(err)}`);
     });
 
+    let unlistenTrayToggle: (() => void) | null = null;
+    listen('tray-toggle-vpn', () => {
+      appendLog('[System Tray] Toggle VPN requested via Tray menu.');
+      handleConnectToggleRef.current?.();
+    }).then((unsub) => {
+      unlistenTrayToggle = unsub;
+    }).catch((err) => {
+      appendLog(`[IPC Listener Error] tray-toggle-vpn: ${String(err)}`);
+    });
+
+    const onUnhandledError = (e: ErrorEvent) => {
+      console.error('[Window Unhandled Error]:', e.error);
+      appendLog(`[SYSTEM UNHANDLED ERROR] ${e.message}`);
+    };
+    const onUnhandledRejection = (e: PromiseRejectionEvent) => {
+      console.error('[Window Unhandled Rejection]:', e.reason);
+      appendLog(`[SYSTEM PROMISE REJECTION] ${String(e.reason)}`);
+    };
+    window.addEventListener('error', onUnhandledError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+
     const ipInterval = setInterval(() => {
       if (statusRef.current.state === 'Connected') {
         fetchPublicIp();
@@ -182,11 +206,14 @@ export const App: React.FC = () => {
     }, 15000);
 
     return () => {
-      clearInterval(ipInterval);
+      window.removeEventListener('error', onUnhandledError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+      if (unlistenTrayToggle) unlistenTrayToggle();
       if (unlistenState) unlistenState();
       if (unlistenError) unlistenError();
       if (unlistenLog) unlistenLog();
       if (unlistenIp) unlistenIp();
+      clearInterval(ipInterval);
     };
   }, [fetchPublicIp, appendLog, activeProfileId, activeProfile, settings.mode, addSessionRecord]);
 
@@ -357,6 +384,8 @@ export const App: React.FC = () => {
     appendLog('[System] Ping diagnostics completed across all nodes.');
   };
 
+  handleConnectToggleRef.current = handleConnectToggle;
+
   // Import from clipboard
   const handleImportClipboard = async () => {
     try {
@@ -379,7 +408,7 @@ export const App: React.FC = () => {
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-[#07090E] text-slate-100 font-sans select-none relative">
       {/* Frameless Cyberpunk Custom TitleBar */}
-      <TitleBar status={status} mode={settings.mode} />
+      <TitleBar status={status} mode={settings?.mode || 'system_proxy'} />
 
       {/* Main Layout: Collapsible Sidebar + Dynamic View Area */}
       <div className="flex flex-1 mt-11 h-[calc(100vh-2.75rem)] overflow-hidden">
@@ -395,106 +424,108 @@ export const App: React.FC = () => {
 
         {/* Dynamic Content Panel */}
         <main className="flex-1 h-full overflow-hidden flex flex-col bg-[#07090E]/60 backdrop-blur-md relative">
-          {activeTab === 'dashboard' && (
-            <div className="flex-1 p-5 overflow-y-auto flex flex-col justify-between max-w-4xl mx-auto w-full space-y-4">
-              {/* Active Node Quick Banner */}
-              <div className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-black/40 border border-cyan-500/10 shadow-[0_0_15px_rgba(0,240,255,0.03)]">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 rounded-xl bg-cyan-950/40 border border-cyan-500/20 text-cyan-400">
-                    <Wifi className="w-4 h-4" />
+          <ErrorBoundary fallbackTab={() => setActiveTab('dashboard')} onErrorLog={appendLog}>
+            {activeTab === 'dashboard' && (
+              <div className="flex-1 p-5 overflow-y-auto flex flex-col justify-between max-w-4xl mx-auto w-full space-y-4">
+                {/* Active Node Quick Banner */}
+                <div className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-black/40 border border-cyan-500/10 shadow-[0_0_15px_rgba(0,240,255,0.03)]">
+                  <div className="flex items-center space-x-3">
+                    <div className="p-2 rounded-xl bg-cyan-950/40 border border-cyan-500/20 text-cyan-400">
+                      <Wifi className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-mono text-slate-400 uppercase tracking-widest">
+                        ACTIVE GATEWAY
+                      </div>
+                      <div className="text-xs font-bold font-mono text-slate-200">
+                        {activeProfile ? activeProfile.name : 'NO SERVER SELECTED'}
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <div className="text-[10px] font-mono text-slate-400 uppercase tracking-widest">
-                      ACTIVE GATEWAY
-                    </div>
-                    <div className="text-xs font-bold font-mono text-slate-200">
-                      {activeProfile ? activeProfile.name : 'NO SERVER SELECTED'}
-                    </div>
+
+                  <div className="flex items-center space-x-2">
+                    <button
+                      onClick={() => setActiveTab('servers')}
+                      className="text-xs font-mono px-3 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 transition-all"
+                    >
+                      CHANGE NODE
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex items-center space-x-2">
-                  <button
-                    onClick={() => setActiveTab('servers')}
-                    className="text-xs font-mono px-3 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 transition-all"
-                  >
-                    CHANGE NODE
-                  </button>
-                </div>
+                {/* Central Hero Connection Hub */}
+                <HeroConnectionHub
+                  status={status}
+                  activeProfile={activeProfile}
+                  onConnectToggle={handleConnectToggle}
+                  publicIp={publicIp}
+                  isIpMasked={isIpMasked}
+                  onToggleIpMask={() => setIsIpMasked(!isIpMasked)}
+                  onOpenLogs={() => setActiveTab('logs')}
+                />
+
+                {/* Live Telemetry Data Gauges & Sparkline */}
+                <LiveTelemetry
+                  uploadSpeed={uploadSpeed}
+                  downloadSpeed={downloadSpeed}
+                  history={trafficHistory}
+                />
+
+                {/* Bottom Status Bar */}
+                <footer className="flex items-center justify-between text-[11px] font-mono text-slate-400 px-2 pt-1 border-t border-white/5">
+                  <div className="flex items-center space-x-4">
+                    <span className="flex items-center space-x-1">
+                      <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>CORE: SING-BOX v1.14</span>
+                    </span>
+                    <span className="flex items-center space-x-1">
+                      <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
+                      <span>DNS: {(settings?.dnsProvider || 'CLOUDFLARE').toUpperCase()}</span>
+                    </span>
+                  </div>
+                  <div>MANJA NEURAL ENGINE 2030 // HIGH PERFORMANCE</div>
+                </footer>
               </div>
+            )}
 
-              {/* Central Hero Connection Hub */}
-              <HeroConnectionHub
-                status={status}
-                activeProfile={activeProfile}
-                onConnectToggle={handleConnectToggle}
-                publicIp={publicIp}
-                isIpMasked={isIpMasked}
-                onToggleIpMask={() => setIsIpMasked(!isIpMasked)}
-                onOpenLogs={() => setActiveTab('logs')}
+            {activeTab === 'servers' && (
+              <ServerDrawer
+                embedded
+                profiles={profiles}
+                activeProfileId={activeProfileId}
+                onSelectProfile={(id) => {
+                  setActiveProfileId(id);
+                  appendLog(`[UI] Active profile changed to: "${profiles.find((p) => p.id === id)?.name}"`);
+                }}
+                onImportClipboard={handleImportClipboard}
+                onDeleteProfile={removeProfile}
+                onPingAll={handlePingAll}
               />
+            )}
 
-              {/* Live Telemetry Data Gauges & Sparkline */}
-              <LiveTelemetry
-                uploadSpeed={uploadSpeed}
-                downloadSpeed={downloadSpeed}
-                history={trafficHistory}
+            {activeTab === 'config' && (
+              <SettingsDrawer
+                embedded
+                settings={settings}
+                onUpdateSettings={updateSettings}
               />
+            )}
 
-              {/* Bottom Status Bar */}
-              <footer className="flex items-center justify-between text-[11px] font-mono text-slate-400 px-2 pt-1 border-t border-white/5">
-                <div className="flex items-center space-x-4">
-                  <span className="flex items-center space-x-1">
-                    <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>CORE: SING-BOX v1.14</span>
-                  </span>
-                  <span className="flex items-center space-x-1">
-                    <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
-                    <span>DNS: {settings.dnsProvider.toUpperCase()}</span>
-                  </span>
-                </div>
-                <div>MANJA NEURAL ENGINE 2030 // HIGH PERFORMANCE</div>
-              </footer>
-            </div>
-          )}
+            {activeTab === 'history' && (
+              <DataHistoryScreen
+                history={history}
+                onClearHistory={clearHistory}
+              />
+            )}
 
-          {activeTab === 'servers' && (
-            <ServerDrawer
-              embedded
-              profiles={profiles}
-              activeProfileId={activeProfileId}
-              onSelectProfile={(id) => {
-                setActiveProfileId(id);
-                appendLog(`[UI] Active profile changed to: "${profiles.find((p) => p.id === id)?.name}"`);
-              }}
-              onImportClipboard={handleImportClipboard}
-              onDeleteProfile={removeProfile}
-              onPingAll={handlePingAll}
-            />
-          )}
-
-          {activeTab === 'config' && (
-            <SettingsDrawer
-              embedded
-              settings={settings}
-              onUpdateSettings={updateSettings}
-            />
-          )}
-
-          {activeTab === 'history' && (
-            <DataHistoryScreen
-              history={history}
-              onClearHistory={clearHistory}
-            />
-          )}
-
-          {activeTab === 'logs' && (
-            <LogDrawer
-              embedded
-              logs={logs}
-              onClearLogs={() => setLogs([])}
-            />
-          )}
+            {activeTab === 'logs' && (
+              <LogDrawer
+                embedded
+                logs={logs}
+                onClearLogs={() => setLogs([])}
+              />
+            )}
+          </ErrorBoundary>
         </main>
       </div>
     </div>

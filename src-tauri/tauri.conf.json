@@ -66,8 +66,13 @@
     "security": {
       "csp": null
     },
+    "systemTray": {
+      "iconPath": "icons/icon.ico",
+      "iconAsTemplate": true
+    },
     "windows": [
       {
+        "label": "main",
         "title": "MANJA VPN // CYBERPUNK 2030",
         "width": 1080,
         "height": 720,
