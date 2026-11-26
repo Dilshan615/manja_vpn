@@ -1,6 +1,6 @@
 export type ProtocolType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'custom';
 export type ProxyMode = 'tun' | 'system_proxy';
-export type ConnectionPreset = 'smart' | 'ai_unlock' | 'full_tun';
+export type ConnectionPreset = 'all_mode' | 'ai_unlock' | 'full_tun' | 'downloading';
 
 export interface VpnProfile {
   id: string;
@@ -37,6 +37,7 @@ export interface AppSettings {
   strictRoute: boolean;
   killSwitch: boolean;
   enableWarp: boolean;
+  enableMultiplex?: boolean;
   dnsProvider: 'cloudflare' | 'google' | 'quad9' | 'custom';
   customDns: string;
   autoConnectOnLaunch: boolean;

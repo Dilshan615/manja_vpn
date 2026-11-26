@@ -2,15 +2,16 @@ import { useState, useEffect } from 'react';
 import { VpnProfile, AppSettings, DataSessionRecord } from '../types/vpn';
 
 const DEFAULT_SETTINGS: AppSettings = {
-  preset: 'ai_unlock',
-  mode: 'system_proxy',
+  preset: 'all_mode',
+  mode: 'tun',
   socksPort: 2080,
   httpPort: 2081,
   clashApiPort: 9090,
   bypassLan: true,
   strictRoute: false,
   killSwitch: false,
-  enableWarp: true,
+  enableWarp: false,
+  enableMultiplex: false,
   dnsProvider: 'cloudflare',
   customDns: '',
   autoConnectOnLaunch: false,
@@ -46,13 +47,31 @@ export function useVpnStorage() {
       const saved = localStorage.getItem('manja_vpn_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
-        const inferredPreset =
-          parsed.preset ||
-          (parsed.mode === 'tun' ? 'full_tun' : parsed.enableWarp ? 'ai_unlock' : 'smart');
+        const validPresets: AppSettings['preset'][] = [
+          'all_mode',
+          'ai_unlock',
+          'full_tun',
+          'downloading',
+        ];
+        let resolvedPreset: NonNullable<AppSettings['preset']> = validPresets.includes(parsed.preset)
+          ? parsed.preset
+          : parsed.enableWarp
+          ? 'ai_unlock'
+          : parsed.strictRoute
+          ? 'full_tun'
+          : 'all_mode';
+
+        const resolvedMode = resolvedPreset === 'ai_unlock' ? 'system_proxy' : 'tun';
+        const resolvedStrict = resolvedPreset === 'full_tun';
+        const resolvedWarp = resolvedPreset === 'ai_unlock';
+
         return {
           ...DEFAULT_SETTINGS,
           ...parsed,
-          preset: inferredPreset,
+          preset: resolvedPreset,
+          mode: resolvedMode,
+          strictRoute: resolvedStrict,
+          enableWarp: resolvedWarp,
           socksPort: 2080,
           clashApiPort: 9090,
           bypassLan: true,

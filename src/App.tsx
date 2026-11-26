@@ -475,11 +475,13 @@ export const App: React.FC = () => {
       <TitleBar
         status={status}
         mode={
-          settings?.preset === 'smart'
-            ? 'EVERYDAY'
-            : settings?.preset === 'full_tun' || settings?.mode === 'tun'
-            ? 'FULL PC'
-            : 'AI UNLOCK'
+          settings?.preset === 'ai_unlock'
+            ? 'AI UNLOCK'
+            : settings?.preset === 'full_tun'
+            ? 'FULL PC & GAMING'
+            : settings?.preset === 'downloading'
+            ? 'HIGH-SPEED DL'
+            : 'ALL MODE'
         }
       />
 
@@ -517,6 +519,19 @@ export const App: React.FC = () => {
                   </div>
 
                   <div className="flex items-center space-x-2">
+                    <button
+                      onClick={() => setActiveTab('config')}
+                      className="text-xs font-mono px-3 py-1.5 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 text-purple-300 transition-all"
+                      title="Switch Operation Mode"
+                    >
+                      {settings?.preset === 'ai_unlock'
+                        ? 'MODE: AI UNLOCK'
+                        : settings?.preset === 'full_tun'
+                        ? 'MODE: GAMING'
+                        : settings?.preset === 'downloading'
+                        ? 'MODE: DOWNLOADING'
+                        : 'MODE: ALL / NORMAL'}
+                    </button>
                     <button
                       onClick={() => setActiveTab('servers')}
                       className="text-xs font-mono px-3 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 transition-all"

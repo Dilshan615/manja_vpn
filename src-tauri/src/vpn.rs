@@ -508,9 +508,9 @@ impl VpnManager {
                         }
                     }
                 } else {
-                    // For Full PC & Games (Pure Direct TUN Mode), ensure Windows System Proxy remains disabled
+                    // For Direct TUN Modes (All Mode, Full PC & Gaming, High-Speed Downloading), keep Windows System Proxy disabled
                     set_windows_system_proxy(false, "");
-                    let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully (Full PC & Games TUN Mode).");
+                    let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully (Direct Kernel TUN Active).");
                 }
 
                 let transitioned = {

@@ -24,7 +24,7 @@
 **Manja VPN** is a modern, lightweight, high-performance desktop VPN client for Windows. Built with **Tauri (Rust)** and **React 18 + TypeScript**, it combines the **`sing-box v1.14.4` universal proxy core** with an embedded **`wintun.dll` kernel-level virtual network adapter** to deliver maximum throughput, full UDP/XUDP support, and minimal system footprint (< 30MB RAM idle).
 
 ### ✨ Key Highlights
-- **3-Button Smart Operation Modes**: Instant one-click presets for **Everyday Browsing**, **AI & Work Unlock**, and **Full PC & Games (Pure Direct TUN)** — no complex YAML or routing rules required.
+- **4-Card Smart Operation Modes**: Instant one-click presets for **All Mode / Normal Using** *(Default)*, **AI & Work Unlock**, **Full PC & Gaming**, and **High-Speed Downloading** — no complex YAML or routing rules required.
 - **Pure Direct Gaming TUN Mode**: Completely disables local HTTP/SOCKS proxy layers and resets Windows System Proxy (`ProxyEnable = 0`), routing all system TCP & UDP (`xudp`) packets directly from the kernel `ManjaTun` adapter (`MTU 1500`, `endpoint_independent_nat: true`) straight to your VPS with zero WARP detour overhead.
 - **Dedicated AI Unlocking (Gemini, ChatGPT, Claude, Antigravity IDE, Cursor)**: Dual-Stack Cloudflare WARP WireGuard chaining to Singapore IPv6 edge nodes (`2606:4700:110::`) that completely eliminates *"Gemini isn't currently supported in your country"* region blocks.
 - **Row-by-Row Gateway Nodes & Line-by-Line Code Inspector**: Sleek full-width server profile rows featuring protocol/security/network/flow badges, live latency pills, and an expandable syntax-highlighted `sing-box` JSON Code Inspector with **Mask / Reveal** secret protection and one-click **Copy JSON**.
@@ -35,15 +35,16 @@
 
 ---
 
-## 🚀 Three Smart Operation Modes
+## 🚀 Four Smart Operation Modes
 
-Choose your mode with a single click — DNS, ports, system proxy, and kernel routing configure themselves automatically:
+Choose your mode with a single click — DNS, ports, WebRTC/UDP, and kernel routing configure themselves automatically:
 
 | Mode | Icon | Routing Architecture | Best For | Admin Rights |
 | :--- | :---: | :--- | :--- | :---: |
-| **Everyday Browsing** | 🌐 | **Pure Direct Proxy** (WinINet System Proxy `127.0.0.1:2080`, TCP Fast Open, XUDP enabled, zero Cloudflare WARP detour) | YouTube 4K/8K, fast downloads, social media, daily web browsing with lowest latency | **No** (Standard User) |
-| **AI & Work Unlock** *(Recommended)* | ✨ | **Direct Proxy + Dual-Stack Cloudflare WARP WireGuard** (Singapore IPv6 detour for Google AI, Gemini, Antigravity IDE, Claude, ChatGPT, Cursor + localhost IPC bypass) | **Google Gemini, AI Studio, Antigravity IDE, Claude, ChatGPT, Cursor** | **No** (Standard User) |
-| **Full PC & Games** | 🎮 | **Pure Direct Kernel TUN (`ManjaTun` / `wintun.dll`)** (Local proxy disabled, `ProxyEnable = 0`, `auto_route` + `strict_route`, `MTU 1500`, full UDP `xudp` & `endpoint_independent_nat`) | Online multiplayer games (Valorant, CS2, Steam, Discord voice), emulators, torrents, all desktop apps | **Auto-Elevated** (Skips prompt if already Admin) |
+| **All Mode / Normal Using** *(Default)* | 💠 | **Balanced Direct Kernel TUN (`ManjaTun`)** (`auto_route: true`, `strict_route: false`, full TCP & UDP/WebRTC, zero WARP overhead) | Chrome/Edge, YouTube, **Discord (Voice & Screen Share)**, **WhatsApp Desktop**, Telegram, daily apps | **Auto-Elevated** (Skips prompt if already Admin) |
+| **AI & Work Unlock** | ✨ | **Direct Proxy + Dual-Stack Cloudflare WARP WireGuard** (Singapore IPv6 detour for Google AI, Gemini, Antigravity IDE, Claude, ChatGPT, Cursor + localhost IPC bypass) | **Google Gemini, AI Studio, Antigravity IDE, Claude, ChatGPT, Cursor** | **No** (Standard User) |
+| **Full PC & Gaming** | 🎮 | **Pure Direct Kernel TUN (`ManjaTun` / `wintun.dll`)** (Local proxy disabled, `ProxyEnable = 0`, `auto_route` + `strict_route: true`, `MTU 1500`, full UDP `xudp` & `endpoint_independent_nat`) | Online multiplayer games (Valorant, CS2, Steam, Discord voice), emulators, lowest gaming ping | **Auto-Elevated** (Skips prompt if already Admin) |
+| **High-Speed Downloading** | ⬇️ | **Max-Throughput Direct TUN (`ManjaTun`)** (`MTU 1500`, `TCP Fast Open`, `8192` DNS cache, unthrottled QUIC/UDP + optional `h2mux` 8x connection multiplexing) | Torrents, IDM, Steam/Epic game downloads, 4K/8K video & large file transfers | **Auto-Elevated** (Skips prompt if already Admin) |
 
 > 💡 **Live Auto-Switching:** Switching modes while connected automatically rebuilds the `sing-box` configuration and hot-switches the active tunnel seamlessly.
 

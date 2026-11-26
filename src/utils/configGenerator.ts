@@ -192,22 +192,56 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     };
   }
 
-  // 3. Inbounds: Pure Direct TUN (Full PC & Games) OR Mixed HTTP/SOCKS5 (Everyday & AI modes)
+  const activePreset =
+    settings.preset ||
+    (settings.enableWarp
+      ? 'ai_unlock'
+      : settings.mode === 'tun' && settings.strictRoute
+      ? 'full_tun'
+      : 'all_mode');
+  const isDownloadingMode = activePreset === 'downloading';
+  const isAllMode = activePreset === 'all_mode';
+  const isFullGamingTun = activePreset === 'full_tun';
+
+  // High-Speed Downloading tuning: force TCP Fast Open & optional sing-mux high-concurrency multiplexing
+  if (isDownloadingMode && proxyOutbound) {
+    proxyOutbound.tcp_fast_open = true;
+    const isVisionFlow = Boolean(profile.flow && profile.flow.toLowerCase().includes('vision'));
+    if ((settings.enableMultiplex || profile.rawConfig?.multiplex?.enabled) && !isVisionFlow) {
+      proxyOutbound.multiplex = {
+        enabled: true,
+        protocol: 'h2mux',
+        max_connections: 8,
+        min_streams: 4,
+        padding: false,
+      };
+    }
+  }
+
+  // 3. Inbounds:
+  // - All Mode / Normal Using: Wintun TUN (auto_route: true, strict_route: false) for Browsers + Discord WebRTC/Screen Share + WhatsApp UDP
+  // - Full PC & Gaming: Pure Direct TUN (auto_route: true, strict_route: true) for lowest ping & competitive gaming
+  // - High-Speed Downloading: High-throughput TUN (mtu: 1500, auto_route: true, strict_route: false, 5m UDP session keepalive)
+  // - AI & Work Unlock: Mixed HTTP/SOCKS5 system proxy (127.0.0.1:2080)
   const inbounds: any[] = [];
 
-  if (settings.mode === 'tun') {
-    // Pure Direct TUN: Local proxy disabled completely. Direct Wintun adapter capturing all system packets.
-    inbounds.push({
+  if (settings.mode === 'tun' || isAllMode || isFullGamingTun || isDownloadingMode) {
+    const useStrictRoute = isFullGamingTun ? true : Boolean(settings.strictRoute && !isAllMode && !isDownloadingMode);
+    const tunInbound: any = {
       type: 'tun',
       tag: 'tun-in',
       interface_name: 'ManjaTun',
       address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
       mtu: 1500,
       auto_route: true,
-      strict_route: true,
+      strict_route: useStrictRoute,
       stack: 'system',
       endpoint_independent_nat: true,
-    });
+    };
+    if (isAllMode || isDownloadingMode) {
+      tunInbound.udp_timeout = '5m';
+    }
+    inbounds.push(tunInbound);
   } else {
     inbounds.push({
       type: 'mixed',
@@ -233,11 +267,17 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       port: 53,
       action: 'hijack-dns',
     },
-    {
-      port: 443,
-      network: 'udp',
-      action: 'reject',
-    },
+    // Allow UDP/443 (WebRTC STUN/TURN & QUIC/HTTP3) in All Mode and High-Speed Downloading;
+    // reject UDP/443 in AI & Gaming modes to enforce clean TCP SNI / XTLS splicing.
+    ...(!isAllMode && !isDownloadingMode
+      ? [
+          {
+            port: 443,
+            network: 'udp',
+            action: 'reject',
+          },
+        ]
+      : []),
     // Server Egress Bypass: Prevent physical VPS connection from looping through TUN/proxy
     ...(profile.server
       ? [
@@ -327,8 +367,8 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     'cursor.com',
   ];
 
-  // Pure Direct routing for Gaming TUN mode and Everyday Browsing (No WARP detour)
-  const isWarpActive = settings.enableWarp && settings.mode !== 'tun';
+  // Pure Direct routing for All Mode, Full PC & Gaming, and High-Speed Downloading (WARP only in AI & Work Unlock)
+  const isWarpActive = activePreset === 'ai_unlock' && settings.enableWarp && settings.mode !== 'tun';
 
   const warpDomains = isWarpActive
     ? [...googleAndGeminiDomains, ...extraAiDomains]
@@ -405,6 +445,13 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       rules: dnsRules.length > 0 ? dnsRules : undefined,
       final: 'remote-dns',
       strategy: 'ipv4_only',
+      ...(isDownloadingMode
+        ? {
+            cache_capacity: 8192,
+            disable_cache: false,
+            disable_expire: false,
+          }
+        : {}),
     },
     inbounds,
     outbounds,
