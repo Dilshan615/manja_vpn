@@ -10,6 +10,7 @@ interface SettingsDrawerProps {
   isSwitching?: boolean;
   isOpen?: boolean;
   onClose?: () => void;
+  
   embedded?: boolean;
 }
 
