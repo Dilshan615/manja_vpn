@@ -33,6 +33,9 @@ bin/*.dll
 bin/*.json
 src-tauri/bin/*.exe
 src-tauri/bin/*.dll
+src-tauri/bin/*.json
+**/warp_account.json
+**/crash_log.txt
 
 # System Logs & Cache
 *.log
