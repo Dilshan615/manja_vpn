@@ -1,14 +1,14 @@
 import React from 'react';
-import { Power, ShieldCheck, ShieldAlert, Radio, Globe2, Eye, EyeOff, AlertTriangle } from 'lucide-react';
+import { Power, ShieldCheck, ShieldAlert, Radio, AlertTriangle } from 'lucide-react';
 import { VpnStatus, VpnProfile } from '../types/vpn';
 
 interface HeroConnectionHubProps {
   status: VpnStatus;
   activeProfile: VpnProfile | null;
   onConnectToggle: () => void;
-  publicIp: string;
-  isIpMasked: boolean;
-  onToggleIpMask: () => void;
+  publicIp?: string;
+  isIpMasked?: boolean;
+  onToggleIpMask?: () => void;
   onOpenLogs?: () => void;
 }
 
@@ -16,9 +16,6 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
   status,
   activeProfile,
   onConnectToggle,
-  publicIp,
-  isIpMasked,
-  onToggleIpMask,
   onOpenLogs,
 }) => {
   const safeState = status?.state || 'Disconnected';
@@ -33,16 +30,6 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
     const m = Math.floor((safeSecs % 3600) / 60);
     const s = safeSecs % 60;
     return [h, m, s].map((v) => (v < 10 ? '0' + v : v)).join(':');
-  };
-
-  const getMaskedIp = (ip: string) => {
-    if (!ip || ip === 'Checking...') return '---.---.---.---';
-    if (!isIpMasked) return ip;
-    const parts = ip.split('.');
-    if (parts.length === 4) {
-      return `${parts[0]}.${parts[1]}.*.*`;
-    }
-    return '***.***.***.***';
   };
 
   return (
@@ -180,20 +167,25 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
           </span>
         </div>
 
-        {/* IP Masking Widget */}
-        <div className="flex items-center space-x-2 bg-black/60 px-3 py-1.5 rounded-lg border border-white/5">
-          <Globe2 className="w-3.5 h-3.5 text-cyan-400" />
-          <span className="text-xs font-mono text-slate-400">IP:</span>
-          <span className="text-xs font-mono text-slate-200 tracking-wider">
-            {getMaskedIp(publicIp)}
+        {/* Server Node & Connection Status (No IP/Port exposed) */}
+        <div className="flex items-center space-x-2 bg-black/60 px-3.5 py-1.5 rounded-lg border border-white/5">
+          <span
+            className={`w-2 h-2 rounded-full ${
+              isConnected
+                ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.8)]'
+                : isConnecting
+                ? 'bg-amber-400 animate-pulse'
+                : isError
+                ? 'bg-rose-400'
+                : 'bg-slate-500'
+            }`}
+          />
+          <span className="text-xs font-mono text-slate-300 tracking-wider">
+            {activeProfile?.name || 'Gateway Ready'}
           </span>
-          <button
-            onClick={onToggleIpMask}
-            className="text-slate-400 hover:text-cyan-300 transition-colors p-0.5 ml-1"
-            title={isIpMasked ? 'Reveal IP' : 'Mask IP'}
-          >
-            {isIpMasked ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-          </button>
+          <span className="text-[10px] font-mono text-cyan-400/80 uppercase">
+            • {safeState}
+          </span>
         </div>
       </div>
     </div>

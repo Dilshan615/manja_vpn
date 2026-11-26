@@ -37,9 +37,8 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
   const filteredProfiles = safeProfiles.filter((p) => {
     if (!p) return false;
     const nameStr = (p.name || '').toLowerCase();
-    const serverStr = (p.server || '').toLowerCase();
     const protoStr = (p.protocol || '').toLowerCase();
-    return nameStr.includes(q) || serverStr.includes(q) || protoStr.includes(q);
+    return nameStr.includes(q) || protoStr.includes(q);
   });
 
   const getLatencyBadge = (latency?: number) => {
@@ -188,7 +187,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Filter nodes by name, server IP, or protocol..."
+          placeholder="Filter nodes by name or protocol..."
           className="w-full pl-9 pr-4 py-2 rounded-xl bg-black/40 border border-white/10 text-xs font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400"
         />
       </div>
@@ -237,8 +236,9 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
                     <h3 className="text-xs font-bold text-slate-200 truncate group-hover:text-cyan-300 transition-colors">
                       {p.name || 'Unnamed Gateway'}
                     </h3>
-                    <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
-                      {p.server || '0.0.0.0'}:{p.port || 443}
+                    <div className="text-[10px] font-mono text-cyan-400/70 truncate mt-0.5 flex items-center space-x-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400/80 inline-block" />
+                      <span>Encrypted Gateway Route</span>
                     </div>
                   </div>
 

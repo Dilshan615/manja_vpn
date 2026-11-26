@@ -23,15 +23,54 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
   const safeLogs = Array.isArray(logs) ? logs : [];
 
+  const sanitizeAndFilterLog = (rawLog: string): string | null => {
+    if (!rawLog || typeof rawLog !== 'string') return null;
+    const trimmed = rawLog.trim();
+    if (!trimmed) return null;
+
+    // Filter out verbose debug, packet routing, and internal process logs
+    if (
+      trimmed.includes('Binary path:') ||
+      trimmed.includes('Checking wintun') ||
+      trimmed.includes('Writing configuration') ||
+      trimmed.includes('Config check output') ||
+      trimmed.includes('started with PID') ||
+      trimmed.includes('start_vpn command') ||
+      trimmed.includes('stop_vpn completed') ||
+      trimmed.includes('probe succeeded') ||
+      trimmed.includes('WinINet proxy settings') ||
+      trimmed.includes('127.0.0.1:2080') ||
+      trimmed.includes('127.0.0.1:9090') ||
+      trimmed.includes('IPC Listener Error') ||
+      trimmed.includes('external_controller') ||
+      trimmed.includes('check_proxy_connectivity')
+    ) {
+      return null;
+    }
+
+    if (trimmed.includes('[sing-box]') && !trimmed.includes('ERROR') && !trimmed.includes('FATAL')) {
+      return null;
+    }
+
+    // Mask any accidental file paths or IP addresses
+    return trimmed
+      .replace(/[a-zA-Z]:\\[^"'\s\)]+/g, '[Protected Path]')
+      .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?\b/g, '[Protected IP]');
+  };
+
+  const sanitizedLogs = safeLogs
+    .map(sanitizeAndFilterLog)
+    .filter((l): l is string => Boolean(l));
+
   useEffect(() => {
     if ((isOpen || embedded) && autoScroll) {
       logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [safeLogs, isOpen, embedded, autoScroll]);
+  }, [sanitizedLogs, isOpen, embedded, autoScroll]);
 
   const handleCopy = () => {
     try {
-      navigator.clipboard.writeText(safeLogs.join('\n'));
+      navigator.clipboard.writeText(sanitizedLogs.join('\n'));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch (e) {
@@ -43,8 +82,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
   const f = (filter || '').trim().toLowerCase();
   const filteredLogs = f
-    ? safeLogs.filter((l) => (l || '').toLowerCase().includes(f))
-    : safeLogs;
+    ? sanitizedLogs.filter((l) => (l || '').toLowerCase().includes(f))
+    : sanitizedLogs;
 
   const content = (
     <div className="flex-1 flex flex-col h-full space-y-4 select-none">
@@ -57,10 +96,10 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             </div>
             <div>
               <h1 className="text-lg font-bold font-mono tracking-wider text-slate-100">
-                CORE TELEMETRY & RUNTIME LOGS [{safeLogs.length}]
+                GATEWAY STATUS & CONSOLE [{sanitizedLogs.length}]
               </h1>
               <p className="text-xs text-slate-400">
-                Live stdout/stderr stream from sing-box.exe and Tauri Rust bridge
+                Connection status and essential system diagnostics
               </p>
             </div>
           </div>

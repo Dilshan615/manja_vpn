@@ -171,7 +171,6 @@ export const App: React.FC = () => {
     listen<string>('vpn-verified-ip', (event) => {
       if (event.payload) {
         setPublicIp(event.payload);
-        appendLog(`[Telemetry] Exit IP verified: ${event.payload}`);
       }
     }).then((unsub) => {
       unlistenIp = unsub;
@@ -308,10 +307,7 @@ export const App: React.FC = () => {
   const startWithSettings = async (targetProfile: any, targetSettings: typeof settings) => {
     setStatus((prev) => ({ ...prev, state: 'Connecting', error_message: null }));
     appendLog(
-      `[UI] Active profile: "${targetProfile.name}" [${targetProfile.protocol.toUpperCase()}] -> ${targetProfile.server}:${targetProfile.port}`
-    );
-    appendLog(
-      `[UI] Smart Mode: ${(targetSettings.preset || targetSettings.mode).toUpperCase()} (DNS: Cloudflare IPv4, WARP: ${targetSettings.enableWarp})`
+      `[System] Connecting to ${targetProfile.name}...`
     );
 
     try {

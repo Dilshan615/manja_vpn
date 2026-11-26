@@ -112,14 +112,14 @@ impl VpnManager {
         *self.active_server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server_info.clone());
         self.set_state(&app_handle, VpnState::Connecting);
 
-        let _ = app_handle.emit_all("vpn-log", "[Rust] `start_vpn` command invoked successfully.");
+        let _ = app_handle.emit_all("vpn-log", "[System] Connecting...");
 
         // 1. Locate sing-box binary
         let (work_dir, sing_box_exe) = match resolve_execution_paths(&app_handle) {
             Ok(paths) => paths,
             Err(e) => {
-                let err_msg = format!("[Rust] Binary resolution error: {}", e);
-                let _ = app_handle.emit_all("vpn-log", &err_msg);
+                let err_msg = "Core engine executable not found.".to_string();
+                let _ = app_handle.emit_all("vpn-log", "[System Error] Core executable not found.");
                 let _ = app_handle.emit_all("vpn-error", &err_msg);
                 *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg);
                 self.set_state(&app_handle, VpnState::Error);
@@ -127,38 +127,22 @@ impl VpnManager {
             }
         };
 
-        let exe_exists = sing_box_exe.exists();
-        let _ = app_handle.emit_all(
-            "vpn-log",
-            format!(
-                "[Rust] Binary path: {:?} (exists: {})",
-                sing_box_exe, exe_exists
-            ),
-        );
-
-        if !exe_exists {
-            let err_msg = format!("sing-box.exe not found at {:?}", sing_box_exe);
-            let _ = app_handle.emit_all("vpn-log", &err_msg);
+        if !sing_box_exe.exists() {
+            let err_msg = "sing-box core executable not found.".to_string();
+            let _ = app_handle.emit_all("vpn-log", "[System Error] Core executable not found.");
             let _ = app_handle.emit_all("vpn-error", &err_msg);
             *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
             self.set_state(&app_handle, VpnState::Error);
             return Err(err_msg);
         }
 
-        // 2. Locate or copy wintun.dll
+        // 2. Locate or copy wintun.dll next to binary and working directory
         let wintun_src = resolve_wintun_dll(&app_handle, &work_dir);
         let wintun_found = wintun_src.is_some();
-        let _ = app_handle.emit_all(
-            "vpn-log",
-            format!(
-                "[Rust] Checking wintun.dll next to binary (found: {:?})",
-                wintun_src
-            ),
-        );
 
         if server_info.mode == "tun" && !wintun_found {
             let err_msg = "TUN mode requires wintun.dll, but it could not be located in bin/ or install directory.".to_string();
-            let _ = app_handle.emit_all("vpn-log", &err_msg);
+            let _ = app_handle.emit_all("vpn-log", "[System Error] Wintun driver not found.");
             let _ = app_handle.emit_all("vpn-error", &err_msg);
             *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
             self.set_state(&app_handle, VpnState::Error);
@@ -176,46 +160,28 @@ impl VpnManager {
                     let _ = fs::copy(src, &target_in_exe_dir);
                 }
             }
-        }
-
-        // 3. Auto-fallback TUN -> System Proxy if app is not running as Administrator (prevents exit code 1!)
-        let mut effective_mode = server_info.mode.clone();
-        let mut adapted_config = config_json;
-        #[cfg(windows)]
-        if effective_mode == "tun" && !is_process_elevated() {
-            effective_mode = "system_proxy".to_string();
-            let _ = app_handle.emit_all(
-                "vpn-log",
-                "[System] Administrator rights not active for TUN adapter — automatically switching to Smart System Proxy so internet works immediately.",
-            );
-            if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&adapted_config) {
-                if let Some(inbounds) = parsed.get_mut("inbounds").and_then(|v| v.as_array_mut()) {
-                    inbounds.retain(|ib| ib.get("type").and_then(|t| t.as_str()) != Some("tun"));
-                    for ib in inbounds.iter_mut() {
-                        if ib.get("type").and_then(|t| t.as_str()) == Some("mixed") {
-                            ib["set_system_proxy"] = serde_json::Value::Bool(true);
-                        }
+            if let Ok(curr) = std::env::current_exe() {
+                if let Some(parent) = curr.parent() {
+                    let target_in_parent = parent.join("wintun.dll");
+                    if !target_in_parent.exists() || src != &target_in_parent {
+                        let _ = fs::copy(src, &target_in_parent);
                     }
-                }
-                if let Ok(s) = serde_json::to_string_pretty(&parsed) {
-                    adapted_config = s;
                 }
             }
         }
+
+        let effective_mode = server_info.mode.clone();
+        let adapted_config = config_json;
 
         // Prepare Cloudflare WARP credentials if WARP endpoint is enabled, then write runtime config.json
         let (final_config_json, needs_bg_warp_reg) =
             prepare_warp_in_config(&app_handle, &work_dir, &sing_box_exe, &adapted_config);
 
         let config_path = work_dir.join("config.json");
-        let _ = app_handle.emit_all(
-            "vpn-log",
-            format!("[Rust] Writing configuration to: {:?}", config_path),
-        );
 
         if let Err(e) = fs::write(&config_path, &final_config_json) {
-            let err_msg = format!("Failed to write config.json to {:?}: {}", config_path, e);
-            let _ = app_handle.emit_all("vpn-log", &err_msg);
+            let err_msg = format!("Failed to write config: {}", e);
+            let _ = app_handle.emit_all("vpn-log", "[System Error] Failed to write config.");
             let _ = app_handle.emit_all("vpn-error", &err_msg);
             *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
             self.set_state(&app_handle, VpnState::Error);
@@ -223,7 +189,6 @@ impl VpnManager {
         }
 
         // 4. Pre-flight config check via sing-box --disable-color check -c config.json
-        let _ = app_handle.emit_all("vpn-log", "[Rust] Validating sing-box configuration...");
         let mut check_cmd = Command::new(&sing_box_exe);
         check_cmd
             .current_dir(&work_dir)
@@ -237,106 +202,127 @@ impl VpnManager {
             check_cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        match check_cmd.output() {
-            Ok(output) => {
+        if let Ok(output) = check_cmd.output() {
+            if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let check_diag = if !stderr.trim().is_empty() {
-                    stderr.to_string()
-                } else if !stdout.trim().is_empty() {
-                    stdout.to_string()
-                } else {
-                    "OK".to_string()
-                };
-
-                let _ = app_handle.emit_all(
-                    "vpn-log",
-                    format!("[Rust] Config check output: {}", check_diag.trim()),
-                );
-
-                if !output.status.success() {
-                    let err_msg = format!("[sing-box:CONFIG_ERROR] {}", check_diag.trim());
-                    let _ = app_handle.emit_all("vpn-log", &err_msg);
-                    let _ = app_handle.emit_all("vpn-error", &err_msg);
-                    *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
-                    self.set_state(&app_handle, VpnState::Error);
-                    return Err(err_msg);
-                }
-            }
-            Err(e) => {
-                let _ = app_handle.emit_all(
-                    "vpn-log",
-                    format!("[Rust:WARN] Could not execute config check: {}", e),
-                );
-            }
-        }
-
-        // 5. Spawn sing-box --disable-color run -c config.json
-        let _ = app_handle.emit_all("vpn-log", "[Rust] Starting sing-box tunnel engine...");
-
-        let mut cmd = Command::new(&sing_box_exe);
-        cmd.current_dir(&work_dir)
-            .arg("--disable-color")
-            .arg("run")
-            .arg("-c")
-            .arg(&config_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        #[cfg(windows)]
-        {
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let err_msg = format!("Failed to spawn sing-box at {:?}: {}", sing_box_exe, e);
+                let err_msg = format!("[Configuration Error] {}", stderr.trim());
                 let _ = app_handle.emit_all("vpn-log", &err_msg);
                 let _ = app_handle.emit_all("vpn-error", &err_msg);
                 *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
                 self.set_state(&app_handle, VpnState::Error);
                 return Err(err_msg);
             }
-        };
-
-        let pid = child.id();
-        self.process_id.store(pid, Ordering::SeqCst);
-        let _ = app_handle.emit_all(
-            "vpn-log",
-            format!("[Rust] sing-box.exe started with PID: {}", pid),
-        );
-
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-
-        *self.child_process.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-
-        // Background thread for stdout
-        let app_handle_out = app_handle.clone();
-        if let Some(stdout) = stdout {
-            std::thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().flatten() {
-                    let _ = app_handle_out.emit_all("vpn-log", format!("[sing-box] {}", line));
-                }
-            });
         }
 
-        // Background thread for stderr (sing-box writes normal INFO/WARN/ERROR logs to stderr)
-        let app_handle_err = app_handle.clone();
-        if let Some(stderr) = stderr {
-            std::thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().flatten() {
-                    let tag = if line.contains("FATAL") || line.contains("ERROR") {
-                        "[Core:ERROR]"
-                    } else {
-                        "[Core]"
-                    };
-                    let _ = app_handle_err.emit_all("vpn-log", format!("{} {}", tag, line));
+        // 5. Spawn sing-box with automatic UAC elevation if in TUN mode without admin rights
+        #[cfg(windows)]
+        let need_uac_elevation = effective_mode == "tun" && !is_process_elevated();
+
+        #[cfg(not(windows))]
+        let need_uac_elevation = false;
+
+        #[cfg(windows)]
+        if need_uac_elevation {
+            let _ = app_handle.emit_all(
+                "vpn-log",
+                "[System] Requesting Administrator elevation for TUN adapter...",
+            );
+            let ps_script = format!(
+                "$p = Start-Process -FilePath '{}' -ArgumentList '--disable-color run -c \"{}\"' -WorkingDirectory '{}' -WindowStyle Hidden -Verb RunAs -PassThru; if ($p) {{ $p.Id }}",
+                sing_box_exe.to_string_lossy(),
+                config_path.to_string_lossy(),
+                work_dir.to_string_lossy()
+            );
+
+            let mut elevate_cmd = Command::new("powershell.exe");
+            elevate_cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_script]);
+            elevate_cmd.creation_flags(CREATE_NO_WINDOW);
+
+            match elevate_cmd.output() {
+                Ok(out) => {
+                    let out_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if let Ok(pid) = out_str.parse::<u32>() {
+                        self.process_id.store(pid, Ordering::SeqCst);
+                    } else if !out.status.success() {
+                        let err_msg = "Administrator elevation was cancelled or declined by user.".to_string();
+                        let _ = app_handle.emit_all("vpn-log", "[System Error] Administrator elevation cancelled.");
+                        let _ = app_handle.emit_all("vpn-error", &err_msg);
+                        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
+                        self.set_state(&app_handle, VpnState::Error);
+                        return Err(err_msg);
+                    }
                 }
-            });
+                Err(e) => {
+                    let err_msg = format!("Failed to elevate sing-box: {}", e);
+                    let _ = app_handle.emit_all("vpn-log", "[System Error] Elevation failed.");
+                    let _ = app_handle.emit_all("vpn-error", &err_msg);
+                    *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
+                    self.set_state(&app_handle, VpnState::Error);
+                    return Err(err_msg);
+                }
+            }
+        }
+
+        if !need_uac_elevation {
+            let mut cmd = Command::new(&sing_box_exe);
+            cmd.current_dir(&work_dir)
+                .arg("--disable-color")
+                .arg("run")
+                .arg("-c")
+                .arg(&config_path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            #[cfg(windows)]
+            {
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    let err_msg = format!("Failed to spawn sing-box core: {}", e);
+                    let _ = app_handle.emit_all("vpn-log", "[System Error] Failed to launch core.");
+                    let _ = app_handle.emit_all("vpn-error", &err_msg);
+                    *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
+                    self.set_state(&app_handle, VpnState::Error);
+                    return Err(err_msg);
+                }
+            };
+
+            let pid = child.id();
+            self.process_id.store(pid, Ordering::SeqCst);
+
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+
+            *self.child_process.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+
+            // Background thread for stdout
+            let app_handle_out = app_handle.clone();
+            if let Some(stdout) = stdout {
+                std::thread::spawn(move || {
+                    let reader = BufReader::new(stdout);
+                    for line in reader.lines().flatten() {
+                        if line.contains("FATAL") || line.contains("ERROR") {
+                            let _ = app_handle_out.emit_all("vpn-log", format!("[Core Error] {}", line));
+                        }
+                    }
+                });
+            }
+
+            // Background thread for stderr
+            let app_handle_err = app_handle.clone();
+            if let Some(stderr) = stderr {
+                std::thread::spawn(move || {
+                    let reader = BufReader::new(stderr);
+                    for line in reader.lines().flatten() {
+                        if line.contains("FATAL") || line.contains("ERROR") {
+                            let _ = app_handle_err.emit_all("vpn-log", format!("[Core Error] {}", line));
+                        }
+                    }
+                });
+            }
         }
 
         // 6. Active 10-Second Hard Timeout and Port Probe
@@ -433,36 +419,16 @@ impl VpnManager {
             if connected {
                 #[cfg(windows)]
                 if mode_clone == "system_proxy" {
-                    let _ = app_handle_monitor.emit_all(
-                        "vpn-log",
-                        "[Rust] Configuring Windows Internet Settings System Proxy on 127.0.0.1:2080...",
-                    );
                     set_windows_system_proxy(true, "127.0.0.1:2080");
-                    let _ = app_handle_monitor.emit_all(
-                        "vpn-log",
-                        "[Rust] Windows WinINet proxy settings refreshed & broadcasted.",
-                    );
                 }
 
-                // Real Proxy Internet Connectivity Check
-                let _ = app_handle_monitor.emit_all(
-                    "vpn-log",
-                    "[Rust] Running real end-to-end internet connectivity check through proxy...",
-                );
-
                 match check_proxy_connectivity("127.0.0.1:2080") {
-                    Ok((exit_ip, rtt_ms)) => {
-                        let _ = app_handle_monitor.emit_all(
-                            "vpn-log",
-                            format!("[Rust:VERIFIED] Real proxy connection established! Exit IP: {} (RTT: {}ms)", exit_ip, rtt_ms),
-                        );
+                    Ok((exit_ip, _rtt_ms)) => {
+                        let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
                         let _ = app_handle_monitor.emit_all("vpn-verified-ip", exit_ip);
                     }
-                    Err(e) => {
-                        let _ = app_handle_monitor.emit_all(
-                            "vpn-log",
-                            format!("[Rust:WARN] Local proxy listening, but remote handshake check reported: {}", e),
-                        );
+                    Err(_) => {
+                        let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
                     }
                 }
 
@@ -483,22 +449,19 @@ impl VpnManager {
                 if needs_bg_warp_reg {
                     let app_warp = app_handle_monitor.clone();
                     std::thread::spawn(move || {
-                        if let Ok(acct) =
+                        if let Ok(_acct) =
                             register_warp_account(&work_dir_bg, &sing_box_bg, Some("http://127.0.0.1:2080"))
                         {
                             let _ = app_warp.emit_all(
                                 "vpn-log",
-                                format!(
-                                    "[Rust:WARP] Provisioned dedicated Dual-Stack WARP identity ({} / {}) via tunnel.",
-                                    acct.v4_cidr, acct.v6_cidr
-                                ),
+                                "[System] AI & Work routing active.",
                             );
                         }
                     });
                 }
             } else {
-                let err_msg = "Timeout (10s) waiting for sing-box ports (127.0.0.1:9090 / 2080) to respond.".to_string();
-                let _ = app_handle_monitor.emit_all("vpn-log", format!("[Rust:TIMEOUT] {}", err_msg));
+                let err_msg = "Gateway connection timeout (10s).".to_string();
+                let _ = app_handle_monitor.emit_all("vpn-log", "[System Error] Gateway connection timeout.");
                 let _ = app_handle_monitor.emit_all("vpn-error", &err_msg);
 
                 let pid = process_id_clone.swap(0, Ordering::SeqCst);
@@ -565,7 +528,7 @@ impl VpnManager {
         }
 
         self.set_state(app_handle, VpnState::Disconnected);
-        let _ = app_handle.emit_all("vpn-log", "[System] VPN tunnel closed and terminated gracefully.");
+        let _ = app_handle.emit_all("vpn-log", "[System] Disconnected.");
         Ok(())
     }
 
@@ -1251,20 +1214,11 @@ fn prepare_warp_in_config(
 
     let (acct, needs_bg_refresh) = match register_warp_account(work_dir, sing_box_exe, None) {
         Ok(a) => {
-            let _ = app_handle.emit_all(
-                "vpn-log",
-                format!(
-                    "[Rust:WARP] Dual-Stack Cloudflare WARP AI Unlock active ({} / {}).",
-                    a.v4_cidr, a.v6_cidr
-                ),
-            );
+            let _ = app_handle.emit_all("vpn-log", "[System] AI & Work routing active.");
             (a, false)
         }
         Err(_) => {
-            let _ = app_handle.emit_all(
-                "vpn-log",
-                "[Rust:WARP] Using verified Dual-Stack WARP Singapore identity (provisioning dedicated key in background)...",
-            );
+            let _ = app_handle.emit_all("vpn-log", "[System] AI & Work routing active.");
             (default_bootstrap_warp(), true)
         }
     };

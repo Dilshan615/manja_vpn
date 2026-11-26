@@ -44,7 +44,13 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     },
   ];
 
-  const dnsRules: any[] = [];
+  const dnsRules: any[] = [
+    {
+      domain: ['localhost'],
+      domain_suffix: ['.local', '.internal', '.localhost'],
+      server: 'local-dns',
+    },
+  ];
   if (profile.server && !isIpLiteral(profile.server)) {
     dnsRules.push({
       domain: [profile.server],
@@ -85,6 +91,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
           short_id: profile.sid || '',
         },
       };
+      proxyOutbound.tcp_fast_open = true;
     } else if (profile.security === 'tls') {
       proxyOutbound.tls = {
         enabled: true,
@@ -95,6 +102,9 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
           fingerprint: profile.fp || 'chrome',
         },
       };
+      proxyOutbound.tcp_fast_open = true;
+    } else {
+      proxyOutbound.tcp_fast_open = true;
     }
 
     if (profile.network === 'ws') {
@@ -181,7 +191,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     };
   }
 
-  // 3. Inbounds: TUN (Full PC) + Mixed HTTP/SOCKS5
+  // 3. Inbounds: TUN (Full PC & Games via Wintun) + Mixed HTTP/SOCKS5
   const inbounds: any[] = [];
 
   if (settings.mode === 'tun') {
@@ -190,10 +200,12 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       tag: 'tun-in',
       interface_name: 'ManjaTun',
       address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
-      mtu: 1400,
+      mtu: 1500,
       auto_route: true,
-      strict_route: false,
-      stack: 'mixed',
+      strict_route: true,
+      stack: 'system',
+      endpoint_independent_nat: true,
+      sniff: true,
     });
   }
 
@@ -203,10 +215,11 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     listen: '127.0.0.1',
     listen_port: socksPort,
     set_system_proxy: settings.mode === 'system_proxy',
+    tcp_fast_open: true,
   });
 
-  // 4. Routing rules: Dual-Stack Cloudflare WARP IPv6 ensures Google geolocates to "SG" (Singapore)
-  // instead of VPS IPv6 ("IR") or WARP IPv4 ("ZZ"), unlocking Gemini, AI Studio, and Antigravity IDE in ALL modes.
+  // 4. Routing rules: Loopback bypass + Dual-Stack Cloudflare WARP IPv6 ensures
+  // Antigravity IDE and Google AI services route seamlessly to Singapore edge nodes.
   const routeRules: any[] = [
     {
       action: 'sniff',
@@ -219,6 +232,27 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       port: 443,
       network: 'udp',
       action: 'reject',
+    },
+    // Loopback & Localhost Bypass: Prevents Antigravity IDE local IPC & language servers from proxy looping
+    {
+      domain: ['localhost'],
+      domain_suffix: ['.local', '.internal', '.localhost'],
+      action: 'route',
+      outbound: 'direct',
+    },
+    {
+      ip_cidr: [
+        '127.0.0.0/8',
+        '::1/128',
+        '10.0.0.0/8',
+        '172.16.0.0/12',
+        '192.168.0.0/16',
+        '169.254.0.0/16',
+        'fc00::/7',
+        'fe80::/10',
+      ],
+      action: 'route',
+      outbound: 'direct',
     },
   ];
 
@@ -233,6 +267,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     'proactivebackend-pa.googleapis.com',
     'cloudcode-pa.googleapis.com',
     'daily-cloudcode-pa.sandbox.googleapis.com',
+    'developerprofiles.google.com',
     'waa-pa.clients6.google.com',
     'ogads-pa.clients6.google.com',
     'signaler-pa.clients6.google.com',
@@ -245,10 +280,16 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     'google.com',
     'gstatic.com',
     'googleusercontent.com',
-    'goog',
-    'google',
+    'cloud.google.com',
+    'googlevideo.com',
+    'ggpht.com',
     '1e100.net',
+    'g.co',
     'antigravity.dev',
+    'antigravity.app',
+    'antigravity.google',
+    'antigravity.cloud',
+    'antigravity',
   ];
 
   const extraAiDomains = [
@@ -274,7 +315,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       type: 'wireguard',
       tag: 'warp-ep',
       address: ['172.16.0.2/32', '2606:4700:110::2/128'],
-      mtu: 1280,
+      mtu: 1420,
       private_key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       peers: [
         {
@@ -292,7 +333,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
 
   routeRules.push({
     domain_suffix: warpDomains,
-    domain_keyword: ['google', 'gemini', 'antigravity'],
+    domain_keyword: ['google', 'gemini', 'antigravity', 'aistudio', 'cloudcode'],
     action: 'resolve',
     server: 'remote-dns',
     strategy: 'prefer_ipv6',
@@ -300,7 +341,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
 
   routeRules.push({
     domain_suffix: warpDomains,
-    domain_keyword: ['google', 'gemini', 'antigravity'],
+    domain_keyword: ['google', 'gemini', 'antigravity', 'aistudio', 'cloudcode'],
     action: 'route',
     outbound: 'warp-ep',
   });
@@ -323,7 +364,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
 
   const config: any = {
     log: {
-      level: 'info',
+      level: 'error',
       timestamp: true,
     },
     experimental: {
