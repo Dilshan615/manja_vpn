@@ -42,8 +42,15 @@ export function useVpnStorage() {
 
   const [activeProfileId, setActiveProfileId] = useState<string | null>(() => {
     try {
+      if (profiles.length === 0) {
+        localStorage.removeItem('manja_active_profile_id');
+        return null;
+      }
       const saved = localStorage.getItem('manja_active_profile_id');
-      return saved || (profiles.length > 0 ? profiles[0].id : null);
+      if (saved && profiles.some((p) => p.id === saved)) {
+        return saved;
+      }
+      return profiles[0].id;
     } catch {
       return null;
     }
@@ -103,6 +110,8 @@ export function useVpnStorage() {
     try {
       if (activeProfileId) {
         localStorage.setItem('manja_active_profile_id', activeProfileId);
+      } else {
+        localStorage.removeItem('manja_active_profile_id');
       }
     } catch (e) {
       console.error(e);

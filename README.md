@@ -27,9 +27,10 @@
 - **Universal 3X-UI VLESS Engine (All ISP Packages)**: Seamlessly supports any 3X-UI link with custom SNI/Host spoofing (Dialog Zoom, Mobitel Zoom, SLT, etc.), WebSocket (`ws` + `?ed=2048`), TCP HTTP Obfuscation (`headerType=http`), HTTPUpgrade, gRPC, Reality (`pbk`/`sid`/`spx`), TLS, and ALPN negotiation.
 - **Zero-DNS-Loop Architecture (`lookup [domain]: deadline exceeded` Fix)**: Automatically pre-resolves VLESS/proxy server domains to IPv4 before starting the `sing-box` core while preserving custom SNI & Host headers, eliminating infinite DNS loops in kernel TUN mode.
 - **Active Connection Configuration Lock**: Prevents accidental config corruption or crash states by strictly locking mode switching, server switching, link imports, and settings modification while the VPN tunnel is `Connected` or `Connecting`.
-- **2-Card High-Speed Smart Operation Modes**: Instant one-click presets for **Normal Mode** *(Default – Direct High-Speed Connection like NetMod)* and **Cloudflare WARP Mode** *(AI & Work Unlock)* — no complex YAML or routing rules required.
+- **2-Card High-Speed Smart Operation Modes**: Instant one-click presets for **Normal Mode** *(Default – Direct High-Speed Connection like NetMod)* and **AI & Work Mode (WARP)** *(VPS-Chained Cloudflare WARP Unlock)* — no complex YAML or routing rules required.
 - **Direct High-Speed Normal Mode**: Routes all PC traffic (browsers, downloads, games, Discord Voice/Screen Share, WhatsApp Desktop) directly through your VLESS/VPS outbound with Wintun kernel TUN (`auto_route: true`) + System Proxy, TCP Fast Open, and 8192 DNS caching with zero WARP detour overhead.
-- **Dedicated Cloudflare WARP AI Mode (Gemini, ChatGPT, Claude, Antigravity IDE, Cursor)**: Dual-Stack Cloudflare WARP WireGuard chaining to Singapore IPv6 edge nodes (`2606:4700:110::`, `mtu: 1420`) with kernel-level Wintun interception, process-level rules, Google IP CIDR routing, and localhost loopback bypass.
+- **VPS-Chained AI & Work Mode (WARP — Gemini, ChatGPT, Claude, Antigravity IDE, Cursor)**: Chains Cloudflare WARP (`tag: "warp"`, `"detour": "proxy"`, `mtu: 1280`, `persistent_keepalive_interval: 25`) strictly through your VLESS/VPS outbound (`proxy`) and registers the WARP keypair via your VPS proxy (`warp_account_proxy.json`), ensuring the WARP exit IP always inherits your VPS's supported location (e.g. Singapore/US, never `loc=LK`).
+- **Compact & Modern 820x580 Desktop UI + Dedicated `SETTINGS` Tab**: Sleek 820×580 frameless window with collapsible navigation sidebar, simple everyday English labels, and a dedicated NetMod-style **SETTINGS** tab (DNS provider selector, Startup & Auto-connect behavior, Local SOCKS5/HTTP ports, Kill Switch, and Data Reset).
 - **Row-by-Row Gateway Nodes & Line-by-Line Code Inspector**: Sleek full-width server profile rows featuring protocol/security/network/flow badges, live latency pills, and an expandable syntax-highlighted `sing-box` JSON Code Inspector with **Mask / Reveal** secret protection and one-click **Copy JSON**.
 - **Embedded `wintun.dll` & Self-Healing Runtime**: Compiles `wintun.dll` directly inside the Rust executable (`include_bytes!`) and automatically deploys it side-by-side with `sing-box.exe`, while writing runtime configs and WARP credentials to `%LOCALAPPDATA%\ManjaVPN\runtime` (zero `Program Files` permission errors).
 - **Smart UAC Elevation & Clean Process Lifecycle**: Launches directly without prompts when already running as Administrator or in System Proxy modes, and seamlessly elevates `sing-box.exe` via Windows UAC when starting TUN mode as a standard user.
@@ -45,7 +46,7 @@ Choose your mode with a single click — DNS, ports, WebRTC/UDP, and kernel rout
 | Mode | Badge | Routing Architecture | Best For |
 | :--- | :---: | :--- | :--- |
 | **Normal Mode** *(Default)* | `NORMAL MODE` | **Direct Wintun Kernel TUN (`ManjaTun`, `auto_route: true`, `mtu: 1500`) + System Proxy (`127.0.0.1:2080`)** (`TCP Fast Open`, `8192` DNS cache, full TCP & UDP/WebRTC, zero WARP overhead) | Browsing, YouTube, high-speed downloads (IDM, Torrents, Steam), online games, **Discord (Voice & Screen Share)**, **WhatsApp Desktop** |
-| **Cloudflare WARP Mode** | `WARP AI MODE` | **Wintun Kernel TUN (`ManjaTun`) + System Proxy (`127.0.0.1:2080`) + Dual-Stack Cloudflare WARP WireGuard Detour** (`mtu: 1420`, Singapore IPv6 detour for Google/Gemini/AI domains, `process_name` capture for `Antigravity.exe` & `language_server`, Google IP CIDR blocks, gRPC/WebSocket streams + `127.0.0.1` loopback bypass) | **Google Gemini, AI Studio, Antigravity IDE, ChatGPT, Claude, Cursor & all AI tools** |
+| **AI & Work Mode (WARP)** | `AI & WORK MODE` | **Wintun Kernel TUN (`ManjaTun`) + System Proxy (`127.0.0.1:2080`) + VPS-Chained Cloudflare WARP WireGuard (`tag: "warp"`, `"detour": "proxy"`, `mtu: 1280`, `persistent_keepalive_interval: 25`)** (WARP registration bootstrapped through VPS proxy so exit IP is always Singapore/US and never `loc=LK`, routing all `*.googleapis.com`, `*.google.com`, `*.gstatic.com`, `*.googleusercontent.com`, `*.cloud.google.com`, and `*.antigravity.*` domains + `Antigravity.exe` & `language_server` processes) | **Google Gemini, AI Studio, Antigravity IDE, ChatGPT, Claude, Cursor & all AI tools** |
 
 > 💡 **Live Auto-Switching:** Switching modes while connected automatically rebuilds the `sing-box` configuration and hot-switches the active tunnel seamlessly.
 
@@ -59,18 +60,21 @@ In **Normal Mode**, Manja VPN operates like a ultra-fast direct client with zero
 
 ---
 
-## 🤖 Cloudflare WARP Mode (Google Gemini & Antigravity IDE Unblock Architecture)
+## 🤖 AI & Work Mode (WARP — Google Gemini & Antigravity IDE Unblock Architecture)
 
-Why does **Google Gemini** work in a browser proxy while **Antigravity IDE** fails without Kernel TUN?
+Why does **Google Gemini** work in a browser proxy while **Antigravity IDE** fails without Kernel TUN or shows `"User location is not supported for the API use"` (HTTP 400) if WARP is not chained through the VPS?
 - Browsers obey the Windows System Proxy (`127.0.0.1:2080`), whereas **Antigravity IDE** spawns native background child processes (`language_server_windows_x64.exe`, `Antigravity.exe`) that make direct gRPC/HTTP2 calls on TCP port 443 and completely ignore Windows WinINet proxy settings.
+- Additionally, if Cloudflare WARP connects or registers directly from a Sri Lanka ISP IP (`loc=LK`), Google's API blocks the request with HTTP 400 (`"User location is not supported for the API use"`).
 
-Manja VPN solves this completely in **Cloudflare WARP Mode**:
-1. **Kernel-Level Wintun Capture (`ManjaTun`) + System Proxy**: Activates `ManjaTun` (`auto_route: true`) alongside `127.0.0.1:2080` so every direct gRPC socket opened by Antigravity IDE's language server is intercepted at the OS kernel level.
-2. **Cloudflare WARP Dual-Stack WireGuard Endpoint (`warp-ep`)**: Automatically provisions and caches a Cloudflare WARP WireGuard keypair (`%LOCALAPPDATA%\ManjaVPN\warp_account.json`, `mtu: 1420`) chained (`detour: "proxy"`) through your VLESS/VPS server, with dedicated `warp-dns` DoH resolution.
-3. **Triple-Layer Antigravity & AI Routing**:
-   - **Domain & Keyword Match**: Routes `gemini.google.com`, `aistudio.google.com`, `generativelanguage.googleapis.com`, `cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.sandbox.googleapis.com`, `cloudaicompanion.googleapis.com`, `codeassist-pa.googleapis.com`, `oauth2.googleapis.com`, `*.google.com`, `*.googleapis.com`, `*.gstatic.com`, `*.antigravity.*`, `chatgpt.com`, `claude.ai`, `cursor.com` through `warp-ep`.
-   - **Process-Level Match**: Explicitly routes `Antigravity.exe` and `language_server_windows_x64.exe` traffic through `warp-ep`.
-   - **Google API IP CIDR Match**: Routes direct IP connections to Google's `142.250.0.0/15`, `172.217.0.0/16`, `172.253.0.0/16`, `74.125.0.0/16`, `2404:6800::/32`, `2607:f8b0::/32` blocks through `warp-ep`.
+Manja VPN solves this completely in **AI & Work Mode (WARP)**:
+1. **Kernel-Level Wintun Capture (`ManjaTun`) + System Proxy + DNS Cache Flush**: Activates `ManjaTun` (`auto_route: true`) alongside `127.0.0.1:2080` and automatically flushes stale OS DNS caches (`ipconfig /flushdns`) on connect so every direct gRPC socket opened by Antigravity IDE's language server is intercepted cleanly.
+2. **VPS-Chained Cloudflare WARP Endpoint (`tag: "warp"`, `"detour": "proxy"`)**:
+   - Provisions and caches a Cloudflare WARP WireGuard keypair (`%LOCALAPPDATA%\ManjaVPN\warp_account_proxy.json`) **registered strictly through your VLESS/VPS outbound (`proxy`)**, ensuring Cloudflare assigns a WARP account in your VPS's supported country (e.g. Singapore `SG` or United States `US`, never `loc=LK`).
+   - Enforces `"detour": "proxy"`, `mtu: 1280`, and `"persistent_keepalive_interval": 25` on the `warp` WireGuard endpoint, with dedicated `warp-dns` (`detour: "warp"`, `strategy: "ipv4_only"`).
+3. **Triple-Layer Antigravity & AI Routing (`outbound: "warp"`)**:
+   - **Domain, Suffix, Keyword & Regex Match**: Routes all `*.googleapis.com`, `*.google.com`, `*.gstatic.com`, `*.googleusercontent.com`, `*.cloud.google.com`, `*.antigravity.*`, `gemini.google.com`, `aistudio.google.com`, `generativelanguage.googleapis.com`, `cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.sandbox.googleapis.com`, `cloudaicompanion.googleapis.com`, `codeassist-pa.googleapis.com`, `oauth2.googleapis.com`, `chatgpt.com`, `claude.ai`, and `cursor.com` traffic through `warp`.
+   - **Process-Level Match**: Explicitly routes `Antigravity.exe` and `language_server_windows_x64.exe` traffic through `warp`.
+   - **Google API IP CIDR Match**: Routes direct IP connections to Google's `142.250.0.0/15`, `172.217.0.0/16`, `172.253.0.0/16`, `74.125.0.0/16`, `2404:6800::/32`, `2607:f8b0::/32` blocks through `warp`.
 4. **Localhost & LAN Loopback Bypass**: Traffic to `localhost`, `127.0.0.0/8`, `::1/128`, `.local`, `.internal`, and private RFC1918 LAN subnets routes directly via `direct` outbound so Antigravity IDE local IPC ports never loop.
 
 ```text

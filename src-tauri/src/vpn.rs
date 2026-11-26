@@ -205,15 +205,22 @@ impl VpnManager {
         // never triggers an infinite DNS lookup loop on the VLESS/proxy server hostname.
         let adapted_config = pre_resolve_server_domain_in_config(&app_handle, &config_json, &server_info.server);
 
-        // Prepare Cloudflare WARP credentials if WARP endpoint is enabled, then write runtime config.json
+        // Prepare Cloudflare WARP credentials (strictly registered via VPS proxy) if WARP endpoint is enabled
         let (final_config_json, needs_bg_warp_reg) =
-            prepare_warp_in_config(&app_handle, &work_dir, &sing_box_exe, &adapted_config);
+            prepare_warp_in_config(&app_handle, &work_dir, &sing_box_exe, &adapted_config, &server_info.server);
 
-        let config_path = work_dir.join("config.json");
+        // Wipe any legacy plaintext config.json on disk and use an ephemeral protected runtime file
+        wipe_ephemeral_configs(&work_dir);
+        #[cfg(windows)]
+        if is_process_elevated() {
+            ensure_windows_firewall_permissions(&sing_box_exe);
+        }
+
+        let config_path = work_dir.join(".rt_tunnel.tmp");
         let elevated_err_log = work_dir.join("singbox_err.log");
         let _ = fs::remove_file(&elevated_err_log);
 
-        if let Err(e) = fs::write(&config_path, &final_config_json) {
+        if let Err(e) = write_protected_ephemeral_config(&config_path, &final_config_json) {
             let err_msg = format!("Failed to write config: {}", e);
             let _ = app_handle.emit_all("vpn-log", "[System Error] Failed to write config.");
             let _ = app_handle.emit_all("vpn-error", &err_msg);
@@ -222,7 +229,7 @@ impl VpnManager {
             return Err(err_msg);
         }
 
-        // 4. Pre-flight config check via sing-box --disable-color check -c config.json
+        // 4. Pre-flight config check via sing-box --disable-color check -c .rt_tunnel.tmp
         let mut check_cmd = Command::new(&sing_box_exe);
         check_cmd
             .current_dir(&work_dir)
@@ -238,6 +245,7 @@ impl VpnManager {
 
         if let Ok(output) = check_cmd.output() {
             if !output.status.success() {
+                shred_and_remove_file(&config_path);
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let err_msg = format!("[Configuration Error] {}", stderr.trim());
                 let _ = app_handle.emit_all("vpn-log", &err_msg);
@@ -268,7 +276,7 @@ impl VpnManager {
                     );
                 }
                 if let Ok(updated_cfg) = serde_json::to_string_pretty(&parsed_cfg) {
-                    let _ = fs::write(&config_path, &updated_cfg);
+                    let _ = write_protected_ephemeral_config(&config_path, &updated_cfg);
                 }
             }
 
@@ -303,6 +311,7 @@ impl VpnManager {
                         } else {
                             format!("Administrator elevation error: {}", stderr_str.lines().next().unwrap_or(&stderr_str))
                         };
+                        shred_and_remove_file(&config_path);
                         let _ = app_handle.emit_all("vpn-log", format!("[System Error] {}", err_msg));
                         let _ = app_handle.emit_all("vpn-error", &err_msg);
                         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
@@ -311,6 +320,7 @@ impl VpnManager {
                     }
                 }
                 Err(e) => {
+                    shred_and_remove_file(&config_path);
                     let err_msg = format!("Failed to elevate sing-box: {}", e);
                     let _ = app_handle.emit_all("vpn-log", "[System Error] Elevation failed.");
                     let _ = app_handle.emit_all("vpn-error", &err_msg);
@@ -498,9 +508,18 @@ impl VpnManager {
             }
 
             if connected {
+                // Wipe ephemeral config file from disk immediately once sing-box has loaded it into RAM
+                wipe_ephemeral_configs(&work_dir_bg);
+
                 #[cfg(windows)]
                 {
                     set_windows_system_proxy(true, "127.0.0.1:2080");
+                    // Flush Windows DNS cache so any pre-VPN Sri Lanka DNS entries are cleared immediately
+                    let mut flush_cmd = Command::new("ipconfig");
+                    flush_cmd.arg("/flushdns");
+                    flush_cmd.creation_flags(CREATE_NO_WINDOW);
+                    let _ = flush_cmd.output();
+
                     if mode_clone == "tun" {
                         let _ = app_handle_monitor.emit_all(
                             "vpn-log",
@@ -535,9 +554,10 @@ impl VpnManager {
 
                 if needs_bg_warp_reg {
                     let app_warp = app_handle_monitor.clone();
+                    let srv_host = server_host_clone.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     std::thread::spawn(move || {
                         if let Ok(_acct) =
-                            register_warp_account(&work_dir_bg, &sing_box_bg, Some("http://127.0.0.1:2080"))
+                            register_warp_account(&work_dir_bg, &sing_box_bg, Some("http://127.0.0.1:2080"), &srv_host)
                         {
                             let _ = app_warp.emit_all(
                                 "vpn-log",
@@ -547,6 +567,7 @@ impl VpnManager {
                     });
                 }
             } else {
+                wipe_ephemeral_configs(&work_dir_bg);
                 let err_msg = "Gateway connection timeout (10s).".to_string();
                 let _ = app_handle_monitor.emit_all("vpn-log", "[System Error] Gateway connection timeout.");
                 let _ = app_handle_monitor.emit_all("vpn-error", &err_msg);
@@ -608,6 +629,10 @@ impl VpnManager {
             let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
         }
 
+        if let Ok((work_dir, _)) = resolve_execution_paths(app_handle) {
+            wipe_ephemeral_configs(&work_dir);
+        }
+
         if was_active {
             self.set_state(app_handle, VpnState::Disconnected);
             let _ = app_handle.emit_all("vpn-log", "[System] Disconnected.");
@@ -621,6 +646,11 @@ impl VpnManager {
 
         #[cfg(windows)]
         set_windows_kill_switch(false, "");
+
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let runtime_dir = PathBuf::from(local_app_data).join("ManjaVPN").join("runtime");
+            wipe_ephemeral_configs(&runtime_dir);
+        }
 
         let pid = self.process_id.swap(0, Ordering::SeqCst);
         let mut child_guard = self.child_process.lock().unwrap_or_else(|e| e.into_inner());
@@ -1237,6 +1267,10 @@ struct WarpAccountCache {
     v4_cidr: String,
     v6_cidr: String,
     client_id: String,
+    #[serde(default)]
+    registered_via_proxy: bool,
+    #[serde(default)]
+    proxy_server: String,
 }
 
 fn is_normal_close_log(line: &str) -> bool {
@@ -1257,27 +1291,38 @@ fn default_bootstrap_warp() -> WarpAccountCache {
         v4_cidr: "172.16.0.2/32".to_string(),
         v6_cidr: "2606:4700:110:854f:d84f:ec7c:219a:50ec/128".to_string(),
         client_id: "VFt2".to_string(),
+        registered_via_proxy: false,
+        proxy_server: String::new(),
     }
 }
 
 fn warp_cache_path(work_dir: &Path) -> PathBuf {
+    // Purge legacy warp_account.json that may have been registered directly from Sri Lanka (loc=LK)
+    let _ = fs::remove_file(work_dir.join("warp_account.json"));
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         let dir = PathBuf::from(local_app_data).join("ManjaVPN");
         let _ = fs::create_dir_all(&dir);
-        return dir.join("warp_account.json");
+        let _ = fs::remove_file(dir.join("warp_account.json"));
+        return dir.join("warp_account_proxy.json");
     }
-    work_dir.join("warp_account.json")
+    work_dir.join("warp_account_proxy.json")
 }
 
 fn register_warp_account(
     work_dir: &Path,
     sing_box_exe: &Path,
     proxy_url: Option<&str>,
+    server_host: &str,
 ) -> Result<WarpAccountCache, String> {
     let cache_file = warp_cache_path(work_dir);
     if let Ok(raw) = fs::read_to_string(&cache_file) {
         if let Ok(cached) = serde_json::from_str::<WarpAccountCache>(&raw) {
-            if !cached.private_key.is_empty()
+            let server_matches = server_host.is_empty()
+                || cached.proxy_server.is_empty()
+                || cached.proxy_server.eq_ignore_ascii_case(server_host);
+            if cached.registered_via_proxy
+                && server_matches
+                && !cached.private_key.is_empty()
                 && cached.private_key != "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
                 && !cached.v6_cidr.is_empty()
                 && !cached.client_id.is_empty()
@@ -1286,6 +1331,10 @@ fn register_warp_account(
             }
         }
     }
+
+    // Never allow registering a WARP account without an active VPS proxy URL,
+    // otherwise Cloudflare tags the WARP account with the local ISP country (loc=LK).
+    let px = proxy_url.ok_or_else(|| "WARP registration requires active VPS proxy".to_string())?;
 
     let mut key_cmd = Command::new(sing_box_exe);
     key_cmd.args(["generate", "wg-keypair"]);
@@ -1322,17 +1371,18 @@ fn register_warp_account(
     let mut curl_cmd = Command::new("curl.exe");
     curl_cmd.args([
         "--max-time",
-        "5",
+        "6",
         "-s",
+        "-x",
+        px,
         "-H",
         "Content-Type: application/json",
         "-H",
         "CF-Client-Version: a-6.11-2223",
+        "-d",
+        &body,
+        "https://api.cloudflareclient.com/v0a2158/reg",
     ]);
-    if let Some(px) = proxy_url {
-        curl_cmd.args(["-x", px]);
-    }
-    curl_cmd.args(["-d", &body, "https://api.cloudflareclient.com/v0a2158/reg"]);
     #[cfg(windows)]
     curl_cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -1378,6 +1428,8 @@ fn register_warp_account(
         v4_cidr,
         v6_cidr,
         client_id,
+        registered_via_proxy: true,
+        proxy_server: server_host.to_string(),
     };
     if let Ok(serialized) = serde_json::to_string_pretty(&cache) {
         let _ = fs::write(&cache_file, serialized);
@@ -1386,28 +1438,201 @@ fn register_warp_account(
     Ok(cache)
 }
 
-/// Injects Dual-Stack Cloudflare WARP credentials (IPv4 + IPv6 + client_id reserved bytes)
-/// so Google Gemini & Antigravity IDE geolocate to "SG" (Singapore) instead of "ZZ" or "IR".
+/// Spawns a temporary, unprivileged local proxy tunnel through the user's VLESS/VPS outbound
+/// on 127.0.0.1:12089 to register the Cloudflare WARP account from the VPS's IP (e.g. Singapore/US)
+/// rather than the user's local Sri Lanka ISP IP (`loc=LK`).
+fn bootstrap_register_warp_via_vps(
+    work_dir: &Path,
+    sing_box_exe: &Path,
+    config_json: &str,
+    server_host: &str,
+) -> Result<WarpAccountCache, String> {
+    if let Ok(cached) = register_warp_account(work_dir, sing_box_exe, None, server_host) {
+        return Ok(cached);
+    }
+
+    let root: serde_json::Value = serde_json::from_str(config_json)
+        .map_err(|e| format!("Failed to parse config for WARP bootstrap: {}", e))?;
+
+    let proxy_ob = root
+        .get("outbounds")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|ob| ob.get("tag").and_then(|t| t.as_str()) == Some("proxy"))
+        })
+        .cloned()
+        .ok_or_else(|| "No proxy outbound found for WARP bootstrap".to_string())?;
+
+    let boot_port: u16 = 12089;
+    let boot_cfg = serde_json::json!({
+        "log": { "level": "error" },
+        "inbounds": [
+            {
+                "type": "mixed",
+                "tag": "boot-in",
+                "listen": "127.0.0.1",
+                "listen_port": boot_port
+            }
+        ],
+        "outbounds": [
+            proxy_ob,
+            { "type": "direct", "tag": "direct" }
+        ],
+        "route": {
+            "final": "proxy"
+        }
+    });
+
+    let boot_path = work_dir.join(".rt_boot.tmp");
+    let boot_str = serde_json::to_string_pretty(&boot_cfg)
+        .map_err(|e| format!("Failed to serialize bootstrap config: {}", e))?;
+    write_protected_ephemeral_config(&boot_path, &boot_str)
+        .map_err(|e| format!("Failed to write bootstrap config: {}", e))?;
+
+    let mut cmd = Command::new(sing_box_exe);
+    cmd.current_dir(work_dir)
+        .arg("--disable-color")
+        .arg("run")
+        .arg("-c")
+        .arg(&boot_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn WARP bootstrap proxy: {}", e))?;
+
+    let probe_addr = SocketAddr::from(([127, 0, 0, 1], boot_port));
+    let start = Instant::now();
+    let mut ready = false;
+    while start.elapsed() < Duration::from_millis(2800) {
+        if TcpStream::connect_timeout(&probe_addr, Duration::from_millis(100)).is_ok() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    let reg_result = if ready {
+        register_warp_account(
+            work_dir,
+            sing_box_exe,
+            Some("http://127.0.0.1:12089"),
+            server_host,
+        )
+    } else {
+        Err("WARP bootstrap proxy timed out waiting for local port".into())
+    };
+
+    let _ = child.kill();
+    let _ = child.wait();
+    shred_and_remove_file(&boot_path);
+
+    reg_result
+}
+
+/// Overwrites an ephemeral config file with zero bytes before deleting it from disk
+/// so server credentials and sing-box JSON never remain readable on disk.
+fn shred_and_remove_file(path: &Path) {
+    if path.exists() {
+        #[cfg(windows)]
+        {
+            let mut attrib = Command::new("attrib");
+            attrib.args(["-h", "-s", "-r", &path.to_string_lossy()]);
+            attrib.creation_flags(CREATE_NO_WINDOW);
+            let _ = attrib.output();
+        }
+        if let Ok(meta) = fs::metadata(path) {
+            let len = std::cmp::min(meta.len() as usize, 65536);
+            if len > 0 {
+                let zeros = vec![0u8; len];
+                let _ = fs::write(path, &zeros);
+            }
+        }
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn write_protected_ephemeral_config(path: &Path, content: &str) -> Result<(), std::io::Error> {
+    if path.exists() {
+        shred_and_remove_file(path);
+    }
+    fs::write(path, content)?;
+    #[cfg(windows)]
+    {
+        let mut attrib = Command::new("attrib");
+        attrib.args(["+h", "+s", &path.to_string_lossy()]);
+        attrib.creation_flags(CREATE_NO_WINDOW);
+        let _ = attrib.output();
+    }
+    Ok(())
+}
+
+fn wipe_ephemeral_configs(work_dir: &Path) {
+    for name in ["config.json", ".rt_tunnel.tmp", ".rt_boot.tmp", "bootstrap_warp_proxy.json"] {
+        shred_and_remove_file(&work_dir.join(name));
+    }
+}
+
+#[cfg(windows)]
+fn ensure_windows_firewall_permissions(sing_box_exe: &Path) {
+    let sb_path = sing_box_exe.to_string_lossy().to_string();
+    let app_path = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    let script = format!(
+        "netsh advfirewall firewall delete rule name=\"ManjaVPN_Core_Allow\" >nul 2>&1 & \
+         netsh advfirewall firewall add rule name=\"ManjaVPN_Core_Allow\" dir=in action=allow program=\"{}\" enable=yes profile=any >nul 2>&1 & \
+         netsh advfirewall firewall add rule name=\"ManjaVPN_Core_Allow\" dir=out action=allow program=\"{}\" enable=yes profile=any >nul 2>&1{}",
+        sb_path,
+        sb_path,
+        if !app_path.is_empty() {
+            format!(
+                " & netsh advfirewall firewall add rule name=\"ManjaVPN_Core_Allow\" dir=in action=allow program=\"{}\" enable=yes profile=any >nul 2>&1 & \
+                 netsh advfirewall firewall add rule name=\"ManjaVPN_Core_Allow\" dir=out action=allow program=\"{}\" enable=yes profile=any >nul 2>&1",
+                app_path, app_path
+            )
+        } else {
+            String::new()
+        }
+    );
+
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/C", &script]);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let _ = cmd.output();
+}
+
+/// Injects Cloudflare WARP credentials registered through the user's VPS proxy
+/// so Google Gemini & Antigravity IDE always see the VPS's supported location (e.g. Singapore/US)
+/// and never Sri Lanka (`loc=LK`).
 fn prepare_warp_in_config(
     app_handle: &AppHandle,
     work_dir: &Path,
     sing_box_exe: &Path,
     config_json: &str,
+    server_host: &str,
 ) -> (String, bool) {
     if !config_json.contains("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=") {
         return (config_json.to_string(), false);
     }
 
-    let (acct, needs_bg_refresh) = match register_warp_account(work_dir, sing_box_exe, None) {
-        Ok(a) => {
-            let _ = app_handle.emit_all("vpn-log", "[System] AI & Work routing active.");
-            (a, false)
-        }
-        Err(_) => {
-            let _ = app_handle.emit_all("vpn-log", "[System] AI & Work routing active.");
-            (default_bootstrap_warp(), true)
-        }
-    };
+    let (acct, needs_bg_refresh) =
+        match bootstrap_register_warp_via_vps(work_dir, sing_box_exe, config_json, server_host) {
+            Ok(a) => {
+                let _ = app_handle.emit_all("vpn-log", "[System] AI & Work routing active (WARP chained via VPS).");
+                (a, false)
+            }
+            Err(_) => {
+                let _ = app_handle.emit_all("vpn-log", "[System] AI & Work routing active.");
+                (default_bootstrap_warp(), true)
+            }
+        };
 
     let updated = config_json
         .replace("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", &acct.private_key)

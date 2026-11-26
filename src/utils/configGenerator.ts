@@ -48,7 +48,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
             server: '1.1.1.1',
             server_port: 443,
             path: '/dns-query',
-            detour: 'warp-ep',
+            detour: 'warp',
           },
         ]
       : []),
@@ -375,22 +375,42 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     'clients2.google.com',
     'clients1.google.com',
     'googleapis.com',
+    '.googleapis.com',
     'google.com',
+    '.google.com',
     'gstatic.com',
+    '.gstatic.com',
     'googleusercontent.com',
+    '.googleusercontent.com',
     'cloud.google.com',
+    '.cloud.google.com',
     'googlevideo.com',
     'ggpht.com',
     '1e100.net',
     'g.co',
     'withgoogle.com',
     'antigravity.dev',
+    '.antigravity.dev',
     'antigravity.app',
+    '.antigravity.app',
     'antigravity.google',
+    '.antigravity.google',
     'antigravity.cloud',
-    'antigravity',
+    '.antigravity.cloud',
+    'antigravity.com',
+    '.antigravity.com',
+    'antigravity.ai',
+    '.antigravity.ai',
+    'antigravity.io',
+    '.antigravity.io',
     'deepmind.com',
     'deepmind.google',
+  ];
+
+  const warpDomainRegex = [
+    '(^|\\.)antigravity(\\.[a-z0-9-]+)+$',
+    '(^|\\.)(googleapis|google|gstatic|googleusercontent)\\.com$',
+    '(^|\\.)cloud\\.google\\.com$',
   ];
 
   const extraAiDomains = [
@@ -451,14 +471,15 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     dnsRules.push({
       domain_suffix: warpDomains,
       domain_keyword: aiDomainKeywords,
+      domain_regex: warpDomainRegex,
       server: 'warp-dns',
     });
 
     endpoints.push({
       type: 'wireguard',
-      tag: 'warp-ep',
+      tag: 'warp',
       address: ['172.16.0.2/32', '2606:4700:110::2/128'],
-      mtu: 1420,
+      mtu: 1280,
       private_key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       peers: [
         {
@@ -466,7 +487,6 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
           port: 2408,
           public_key: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
           allowed_ips: ['0.0.0.0/0', '::/0'],
-          persistent_keepalive: 25,
           persistent_keepalive_interval: 25,
           reserved: 'AAAA',
         },
@@ -477,22 +497,24 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     routeRules.push({
       domain_suffix: warpDomains,
       domain_keyword: aiDomainKeywords,
+      domain_regex: warpDomainRegex,
       action: 'resolve',
       server: 'warp-dns',
-      strategy: 'prefer_ipv6',
+      strategy: 'ipv4_only',
     });
 
     routeRules.push({
       domain_suffix: warpDomains,
       domain_keyword: aiDomainKeywords,
+      domain_regex: warpDomainRegex,
       action: 'route',
-      outbound: 'warp-ep',
+      outbound: 'warp',
     });
 
     routeRules.push({
       ip_cidr: googleApiIpCidrs,
       action: 'route',
-      outbound: 'warp-ep',
+      outbound: 'warp',
     });
 
     routeRules.push({
@@ -503,7 +525,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
         'language_server.exe',
       ],
       action: 'route',
-      outbound: 'warp-ep',
+      outbound: 'warp',
     });
   }
 
