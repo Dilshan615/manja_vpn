@@ -61,6 +61,19 @@ export const App: React.FC = () => {
   const statusRef = useRef(status);
   statusRef.current = status;
 
+  const sessionContextRef = useRef({
+    activeProfileId,
+    activeProfile,
+    mode: settings.mode,
+    addSessionRecord,
+  });
+  sessionContextRef.current = {
+    activeProfileId,
+    activeProfile,
+    mode: settings.mode,
+    addSessionRecord,
+  };
+
   const handleConnectToggleRef = useRef<() => void>();
 
   // Append log helper that works synchronously
@@ -92,101 +105,130 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Top-level unconditioned event listeners mounted on app startup
+  // Top-level unconditioned event listeners mounted once on app startup (StrictMode-safe)
   useEffect(() => {
+    let isCancelled = false;
     fetchPublicIp();
 
     let unlistenState: (() => void) | null = null;
     let unlistenError: (() => void) | null = null;
     let unlistenLog: (() => void) | null = null;
     let unlistenIp: (() => void) | null = null;
+    let unlistenTrayToggle: (() => void) | null = null;
 
     listen<VpnStatus>('vpn-state-changed', (event) => {
-      if (event.payload) {
-        const nextState = event.payload.state;
-        const prevState = prevStatusStateRef.current;
-        prevStatusStateRef.current = nextState;
+      if (isCancelled || !event.payload) return;
+      const nextState = event.payload.state;
+      const prevState = prevStatusStateRef.current;
+      prevStatusStateRef.current = nextState;
 
-        setStatus(event.payload);
+      setStatus(event.payload);
 
-        // Session start
-        if (nextState === 'Connected' && prevState !== 'Connected') {
-          sessionStartTimeRef.current = Date.now();
-          accumulatedDownRef.current = 0;
-          accumulatedUpRef.current = 0;
-          setTimeout(fetchPublicIp, 1200);
-        }
-
-        // Session ended
-        if (prevState === 'Connected' && nextState !== 'Connected') {
-          const startTime = sessionStartTimeRef.current || Date.now() - 5000;
-          const durationSecs = Math.max(1, Math.round((Date.now() - startTime) / 1000));
-          const sessionRecord: DataSessionRecord = {
-            id: 'sess_' + Math.random().toString(36).substring(2, 9),
-            serverId: event.payload.active_server?.id || activeProfileId || 'unknown',
-            serverName: event.payload.active_server?.name || activeProfile?.name || 'Direct / Fallback',
-            protocol: event.payload.active_server?.protocol || activeProfile?.protocol || 'vless',
-            mode: settings.mode,
-            startTime,
-            endTime: Date.now(),
-            durationSecs,
-            totalDownloadBytes: accumulatedDownRef.current,
-            totalUploadBytes: accumulatedUpRef.current,
-          };
-          addSessionRecord(sessionRecord);
-          sessionStartTimeRef.current = null;
-        }
+      // Session start
+      if (nextState === 'Connected' && prevState !== 'Connected') {
+        sessionStartTimeRef.current = Date.now();
+        accumulatedDownRef.current = 0;
+        accumulatedUpRef.current = 0;
+        setTimeout(fetchPublicIp, 1200);
       }
-    }).then((unsub) => {
-      unlistenState = unsub;
-    }).catch((err) => {
-      appendLog(`[IPC Listener Error] vpn-state-changed: ${String(err)}`);
-    });
+
+      // Session ended
+      if (prevState === 'Connected' && nextState !== 'Connected') {
+        const ctx = sessionContextRef.current;
+        const startTime = sessionStartTimeRef.current || Date.now() - 5000;
+        const durationSecs = Math.max(1, Math.round((Date.now() - startTime) / 1000));
+        const sessionRecord: DataSessionRecord = {
+          id: 'sess_' + Math.random().toString(36).substring(2, 9),
+          serverId: event.payload.active_server?.id || ctx.activeProfileId || 'unknown',
+          serverName: event.payload.active_server?.name || ctx.activeProfile?.name || 'Direct / Fallback',
+          protocol: event.payload.active_server?.protocol || ctx.activeProfile?.protocol || 'vless',
+          mode: ctx.mode,
+          startTime,
+          endTime: Date.now(),
+          durationSecs,
+          totalDownloadBytes: accumulatedDownRef.current,
+          totalUploadBytes: accumulatedUpRef.current,
+        };
+        ctx.addSessionRecord(sessionRecord);
+        sessionStartTimeRef.current = null;
+      }
+    })
+      .then((unsub) => {
+        if (isCancelled) {
+          unsub();
+        } else {
+          unlistenState = unsub;
+        }
+      })
+      .catch((err) => {
+        if (!isCancelled) appendLog(`[IPC Listener Error] vpn-state-changed: ${String(err)}`);
+      });
 
     listen<string>('vpn-error', (event) => {
-      if (event.payload) {
-        setStatus((prev) => ({
-          ...prev,
-          state: 'Error',
-          error_message: event.payload,
-        }));
-        appendLog(`[CRITICAL_ERROR] ${event.payload}`);
-      }
-    }).then((unsub) => {
-      unlistenError = unsub;
-    }).catch((err) => {
-      appendLog(`[IPC Listener Error] vpn-error: ${String(err)}`);
-    });
+      if (isCancelled || !event.payload) return;
+      setStatus((prev) => ({
+        ...prev,
+        state: 'Error',
+        error_message: event.payload,
+      }));
+      appendLog(`[CRITICAL_ERROR] ${event.payload}`);
+    })
+      .then((unsub) => {
+        if (isCancelled) {
+          unsub();
+        } else {
+          unlistenError = unsub;
+        }
+      })
+      .catch((err) => {
+        if (!isCancelled) appendLog(`[IPC Listener Error] vpn-error: ${String(err)}`);
+      });
 
     listen<string>('vpn-log', (event) => {
-      if (event.payload) {
-        appendLog(event.payload);
-      }
-    }).then((unsub) => {
-      unlistenLog = unsub;
-    }).catch((err) => {
-      appendLog(`[IPC Listener Error] vpn-log: ${String(err)}`);
-    });
+      if (isCancelled || !event.payload) return;
+      appendLog(event.payload);
+    })
+      .then((unsub) => {
+        if (isCancelled) {
+          unsub();
+        } else {
+          unlistenLog = unsub;
+        }
+      })
+      .catch((err) => {
+        if (!isCancelled) appendLog(`[IPC Listener Error] vpn-log: ${String(err)}`);
+      });
 
     listen<string>('vpn-verified-ip', (event) => {
-      if (event.payload) {
-        setPublicIp(event.payload);
-      }
-    }).then((unsub) => {
-      unlistenIp = unsub;
-    }).catch((err) => {
-      appendLog(`[IPC Listener Error] vpn-verified-ip: ${String(err)}`);
-    });
+      if (isCancelled || !event.payload) return;
+      setPublicIp(event.payload);
+    })
+      .then((unsub) => {
+        if (isCancelled) {
+          unsub();
+        } else {
+          unlistenIp = unsub;
+        }
+      })
+      .catch((err) => {
+        if (!isCancelled) appendLog(`[IPC Listener Error] vpn-verified-ip: ${String(err)}`);
+      });
 
-    let unlistenTrayToggle: (() => void) | null = null;
     listen('tray-toggle-vpn', () => {
+      if (isCancelled) return;
       appendLog('[System Tray] Toggle VPN requested via Tray menu.');
       handleConnectToggleRef.current?.();
-    }).then((unsub) => {
-      unlistenTrayToggle = unsub;
-    }).catch((err) => {
-      appendLog(`[IPC Listener Error] tray-toggle-vpn: ${String(err)}`);
-    });
+    })
+      .then((unsub) => {
+        if (isCancelled) {
+          unsub();
+        } else {
+          unlistenTrayToggle = unsub;
+        }
+      })
+      .catch((err) => {
+        if (!isCancelled) appendLog(`[IPC Listener Error] tray-toggle-vpn: ${String(err)}`);
+      });
 
     const onUnhandledError = (e: ErrorEvent) => {
       console.error('[Window Unhandled Error]:', e.error);
@@ -206,6 +248,7 @@ export const App: React.FC = () => {
     }, 15000);
 
     return () => {
+      isCancelled = true;
       window.removeEventListener('error', onUnhandledError);
       window.removeEventListener('unhandledrejection', onUnhandledRejection);
       if (unlistenTrayToggle) unlistenTrayToggle();
@@ -215,7 +258,7 @@ export const App: React.FC = () => {
       if (unlistenIp) unlistenIp();
       clearInterval(ipInterval);
     };
-  }, [fetchPublicIp, appendLog, activeProfileId, activeProfile, settings.mode, addSessionRecord]);
+  }, [fetchPublicIp, appendLog]);
 
   // Sync VPN status polling for uptime and state integrity
   useEffect(() => {

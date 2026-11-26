@@ -49,8 +49,8 @@
         "icons/icon.ico"
       ],
       "resources": [
-        "../bin/wintun.dll",
-        "../bin/sing-box.exe"
+        "bin/wintun.dll",
+        "bin/sing-box.exe"
       ],
       "externalBin": [
         "bin/sing-box"

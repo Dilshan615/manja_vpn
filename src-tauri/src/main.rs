@@ -82,6 +82,11 @@ fn relaunch_as_admin(app_handle: tauri::AppHandle, state: State<'_, AppState>) -
     if is_process_elevated() {
         return true;
     }
+    // In `tauri dev` mode, exiting the debug process terminates Vite on localhost:1420.
+    // Let VpnManager elevate sing-box.exe directly via UAC when connecting in dev mode.
+    if cfg!(debug_assertions) {
+        return false;
+    }
     if relaunch_self_as_admin() {
         let _ = state.vpn.stop(&app_handle);
         state.vpn.kill_all_on_exit();

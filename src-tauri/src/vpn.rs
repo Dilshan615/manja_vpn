@@ -120,11 +120,11 @@ impl VpnManager {
 
         let _ = app_handle.emit_all("vpn-log", "[System] Connecting...");
 
-        // 1. Locate sing-box binary
-        let (work_dir, sing_box_exe) = match resolve_execution_paths(&app_handle) {
+        // 1. Locate sing-box binary & writable runtime directory (%LOCALAPPDATA%\ManjaVPN\runtime)
+        let (work_dir, mut sing_box_exe) = match resolve_execution_paths(&app_handle) {
             Ok(paths) => paths,
             Err(e) => {
-                let err_msg = "Core engine executable not found.".to_string();
+                let err_msg = format!("Core engine executable not found ({})", e);
                 let _ = app_handle.emit_all("vpn-log", "[System Error] Core executable not found.");
                 let _ = app_handle.emit_all("vpn-error", &err_msg);
                 *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg);
@@ -142,12 +142,12 @@ impl VpnManager {
             return Err(err_msg);
         }
 
-        // 2. Locate or copy wintun.dll next to binary and working directory
+        // 2. Locate or deploy wintun.dll next to sing-box.exe AND inside writable runtime work_dir.
+        // Note: WireGuard/wintun-go loads wintun.dll with LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
+        // so wintun.dll MUST reside in the exact same folder as the executing sing-box.exe.
         let wintun_src = resolve_wintun_dll(&app_handle, &work_dir);
-        let wintun_found = wintun_src.is_some();
-
-        if server_info.mode == "tun" && !wintun_found {
-            let err_msg = "TUN mode requires wintun.dll, but it could not be located in bin/ or install directory.".to_string();
+        if server_info.mode == "tun" && wintun_src.is_none() {
+            let err_msg = "TUN mode requires wintun.dll, and driver deployment failed.".to_string();
             let _ = app_handle.emit_all("vpn-log", "[System Error] Wintun driver not found.");
             let _ = app_handle.emit_all("vpn-error", &err_msg);
             *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
@@ -155,23 +155,46 @@ impl VpnManager {
             return Err(err_msg);
         }
 
-        if let Some(ref src) = wintun_src {
-            let target_in_work = work_dir.join("wintun.dll");
-            if !target_in_work.exists() || src != &target_in_work {
-                let _ = fs::copy(src, &target_in_work);
-            }
-            if let Some(exe_dir) = sing_box_exe.parent() {
-                let target_in_exe_dir = exe_dir.join("wintun.dll");
-                if !target_in_exe_dir.exists() || src != &target_in_exe_dir {
-                    let _ = fs::copy(src, &target_in_exe_dir);
+        let target_in_work = work_dir.join("wintun.dll");
+        if !target_in_work.exists() {
+            if let Some(ref src) = wintun_src {
+                if src != &target_in_work {
+                    let _ = fs::copy(src, &target_in_work);
                 }
             }
-            if let Ok(curr) = std::env::current_exe() {
-                if let Some(parent) = curr.parent() {
-                    let target_in_parent = parent.join("wintun.dll");
-                    if !target_in_parent.exists() || src != &target_in_parent {
-                        let _ = fs::copy(src, &target_in_parent);
+            if !target_in_work.exists() {
+                let _ = fs::write(&target_in_work, EMBEDDED_WINTUN_DLL);
+            }
+        }
+
+        if let Some(exe_dir) = sing_box_exe.parent() {
+            let target_in_exe_dir = exe_dir.join("wintun.dll");
+            if !target_in_exe_dir.exists() {
+                if let Some(ref src) = wintun_src {
+                    if src != &target_in_exe_dir {
+                        let _ = fs::copy(src, &target_in_exe_dir);
                     }
+                }
+                if !target_in_exe_dir.exists() {
+                    let _ = fs::write(&target_in_exe_dir, EMBEDDED_WINTUN_DLL);
+                }
+            }
+
+            // If sing-box.exe resides in a read-only folder (e.g. Program Files without elevation)
+            // and wintun.dll could not be placed beside it, stage sing-box.exe into writable work_dir
+            // alongside work_dir/wintun.dll so LOAD_LIBRARY_SEARCH_APPLICATION_DIR succeeds 100%.
+            if !target_in_exe_dir.exists() {
+                let staged_exe = work_dir.join("sing-box.exe");
+                let need_stage = match (fs::metadata(&sing_box_exe), fs::metadata(&staged_exe)) {
+                    (Ok(s), Ok(d)) => s.len() != d.len(),
+                    (Ok(_), Err(_)) => true,
+                    _ => false,
+                };
+                if need_stage {
+                    let _ = fs::copy(&sing_box_exe, &staged_exe);
+                }
+                if staged_exe.exists() {
+                    sing_box_exe = staged_exe;
                 }
             }
         }
@@ -184,6 +207,8 @@ impl VpnManager {
             prepare_warp_in_config(&app_handle, &work_dir, &sing_box_exe, &adapted_config);
 
         let config_path = work_dir.join("config.json");
+        let elevated_err_log = work_dir.join("singbox_err.log");
+        let _ = fs::remove_file(&elevated_err_log);
 
         if let Err(e) = fs::write(&config_path, &final_config_json) {
             let err_msg = format!("Failed to write config: {}", e);
@@ -233,11 +258,13 @@ impl VpnManager {
                 "vpn-log",
                 "[System] Requesting Administrator elevation for TUN adapter...",
             );
+            let ps_exe = sing_box_exe.to_string_lossy().replace('\'', "''");
+            let ps_cfg = config_path.to_string_lossy().replace('\'', "''");
+            let ps_wd = work_dir.to_string_lossy().replace('\'', "''");
+            let ps_err = elevated_err_log.to_string_lossy().replace('\'', "''");
             let ps_script = format!(
-                "$p = Start-Process -FilePath '{}' -ArgumentList '--disable-color run -c \"{}\"' -WorkingDirectory '{}' -WindowStyle Hidden -Verb RunAs -PassThru; if ($p) {{ $p.Id }}",
-                sing_box_exe.to_string_lossy(),
-                config_path.to_string_lossy(),
-                work_dir.to_string_lossy()
+                "$p = Start-Process -FilePath '{}' -ArgumentList '--disable-color','run','-c','\"{}\"' -WorkingDirectory '{}' -RedirectStandardError '{}' -WindowStyle Hidden -Verb RunAs -PassThru; if ($p) {{ $p.Id }}",
+                ps_exe, ps_cfg, ps_wd, ps_err
             );
 
             let mut elevate_cmd = Command::new("powershell.exe");
@@ -249,7 +276,7 @@ impl VpnManager {
                     let out_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
                     if let Ok(pid) = out_str.parse::<u32>() {
                         self.process_id.store(pid, Ordering::SeqCst);
-                    } else if !out.status.success() {
+                    } else {
                         let err_msg = "Administrator elevation was cancelled or declined by user.".to_string();
                         let _ = app_handle.emit_all("vpn-log", "[System Error] Administrator elevation cancelled.");
                         let _ = app_handle.emit_all("vpn-error", &err_msg);
@@ -374,7 +401,7 @@ impl VpnManager {
             };
 
             while start.elapsed() < Duration::from_secs(10) {
-                // Check if process terminated prematurely
+                // Check if child process terminated prematurely
                 {
                     let mut guard = child_arc.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(child) = guard.as_mut() {
@@ -400,6 +427,29 @@ impl VpnManager {
                             *last_error_clone.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg);
                             emit_status(&app_handle_monitor, &state_clone, &start_time_clone, &active_server_clone, &last_error_clone);
                             return;
+                        }
+                    } else {
+                        // Elevated process launched via Start-Process -Verb RunAs
+                        #[cfg(windows)]
+                        {
+                            let elevated_pid = process_id_clone.load(Ordering::SeqCst);
+                            if elevated_pid > 0 && start.elapsed() > Duration::from_millis(600) && !is_pid_running(elevated_pid) {
+                                let detail = fs::read_to_string(work_dir_bg.join("singbox_err.log"))
+                                    .ok()
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| "elevated sing-box process exited unexpectedly".to_string());
+                                let err_msg = format!("TUN Core Error: {}", detail);
+                                let _ = app_handle_monitor.emit_all("vpn-log", format!("[Core Error] {}", detail));
+                                let _ = app_handle_monitor.emit_all("vpn-error", &err_msg);
+                                {
+                                    let mut st = state_clone.lock().unwrap_or_else(|e| e.into_inner());
+                                    *st = VpnState::Error;
+                                }
+                                *last_error_clone.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg);
+                                emit_status(&app_handle_monitor, &state_clone, &start_time_clone, &active_server_clone, &last_error_clone);
+                                return;
+                            }
                         }
                     }
                 }
@@ -482,10 +532,7 @@ impl VpnManager {
 
                 #[cfg(windows)]
                 if pid > 0 {
-                    let _ = Command::new("taskkill")
-                        .args(["/F", "/PID", &pid.to_string()])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output();
+                    terminate_sing_box_processes(pid, true);
                 }
 
                 {
@@ -507,6 +554,11 @@ impl VpnManager {
         #[cfg(windows)]
         set_windows_kill_switch(false, "");
 
+        let was_active = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            *st != VpnState::Disconnected
+        };
+
         let mut child_guard = self.child_process.lock().unwrap_or_else(|e| e.into_inner());
         let pid = self.process_id.swap(0, Ordering::SeqCst);
 
@@ -517,18 +569,10 @@ impl VpnManager {
 
         #[cfg(windows)]
         {
-            if pid > 0 {
-                let _ = Command::new("taskkill")
-                    .args(["/F", "/PID", &pid.to_string()])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output();
+            if pid > 0 || was_active || is_any_sing_box_running() {
+                terminate_sing_box_processes(pid, true);
+                std::thread::sleep(Duration::from_millis(120));
             }
-            // Ensure no orphaned sing-box.exe holds ports 2080 or 9090
-            let _ = Command::new("taskkill")
-                .args(["/F", "/IM", "sing-box.exe"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            std::thread::sleep(Duration::from_millis(120));
         }
 
         #[cfg(not(windows))]
@@ -536,8 +580,10 @@ impl VpnManager {
             let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
         }
 
-        self.set_state(app_handle, VpnState::Disconnected);
-        let _ = app_handle.emit_all("vpn-log", "[System] Disconnected.");
+        if was_active {
+            self.set_state(app_handle, VpnState::Disconnected);
+            let _ = app_handle.emit_all("vpn-log", "[System] Disconnected.");
+        }
         Ok(())
     }
 
@@ -555,18 +601,7 @@ impl VpnManager {
         }
 
         #[cfg(windows)]
-        {
-            if pid > 0 {
-                let _ = Command::new("taskkill")
-                    .args(["/F", "/PID", &pid.to_string()])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output();
-            }
-            let _ = Command::new("taskkill")
-                .args(["/F", "/IM", "sing-box.exe"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-        }
+        terminate_sing_box_processes(pid, false);
     }
 }
 
@@ -928,159 +963,213 @@ pub fn set_windows_kill_switch(block: bool, server: &str) {
     }
 }
 
-/// Resolves working execution directory and target sing-box executable for both dev and release builds.
+#[cfg(windows)]
+fn is_pid_running(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let filter = format!("PID eq {}", pid);
+    if let Ok(out) = Command::new("tasklist")
+        .args(["/FI", &filter, "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return stdout.contains(&pid.to_string());
+    }
+    false
+}
+
+#[cfg(windows)]
+fn is_any_sing_box_running() -> bool {
+    let sidecar_name = format!("sing-box-{}.exe", current_target_triple());
+    for img in ["sing-box.exe", sidecar_name.as_str()] {
+        let filter = format!("IMAGENAME eq {}", img);
+        if let Ok(out) = Command::new("tasklist")
+            .args(["/FI", &filter, "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            if stdout.contains("sing-box") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn terminate_sing_box_processes(pid: u32, allow_uac_fallback: bool) {
+    let sidecar_name = format!("sing-box-{}.exe", current_target_triple());
+    if pid > 0 {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "sing-box.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", &sidecar_name])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    if allow_uac_fallback && !is_process_elevated() && is_any_sing_box_running() {
+        let ps_cmd = format!(
+            "Start-Process -FilePath 'taskkill.exe' -ArgumentList '/F','/IM','sing-box.exe','/IM','{}' -WindowStyle Hidden -Verb RunAs -Wait",
+            sidecar_name
+        );
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+}
+
+/// Returns a guaranteed user-writable directory for runtime config.json, logs, and staged binaries.
+fn resolve_writable_runtime_dir() -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let dir = PathBuf::from(local_app_data).join("ManjaVPN").join("runtime");
+        if fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
+    }
+    let fallback = std::env::temp_dir().join("ManjaVPN").join("runtime");
+    let _ = fs::create_dir_all(&fallback);
+    fallback
+}
+
+/// Resolves writable working directory and target sing-box executable across dev, portable, and installed builds.
 fn resolve_execution_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
-    // 1. Next to current running executable
+    let runtime_dir = resolve_writable_runtime_dir();
+    let sidecar_name = format!("sing-box-{}.exe", current_target_triple());
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    // 1. Next to current running executable & subdirectories (portable / NSIS / target/<profile>)
     if let Ok(curr_exe) = std::env::current_exe() {
         if let Some(exe_dir) = curr_exe.parent() {
-            let direct = exe_dir.join("sing-box.exe");
-            if direct.exists() {
-                return Ok((exe_dir.to_path_buf(), direct));
-            }
+            candidates.push(exe_dir.join("sing-box.exe"));
+            candidates.push(exe_dir.join(&sidecar_name));
+            candidates.push(exe_dir.join("bin").join("sing-box.exe"));
+            candidates.push(exe_dir.join("bin").join(&sidecar_name));
+            candidates.push(exe_dir.join("_up_").join("bin").join("sing-box.exe"));
+            candidates.push(exe_dir.join("resources").join("bin").join("sing-box.exe"));
+            candidates.push(exe_dir.join("build").join("sing-box.exe"));
+            candidates.push(exe_dir.join("build").join("_up_").join("bin").join("sing-box.exe"));
 
-            let sidecar_name = format!("sing-box-{}.exe", current_target_triple());
-            let sidecar_file = exe_dir.join(&sidecar_name);
-            if sidecar_file.exists() {
-                return Ok((exe_dir.to_path_buf(), sidecar_file));
-            }
-
-            let sub_bin = exe_dir.join("bin").join("sing-box.exe");
-            if sub_bin.exists() {
-                return Ok((exe_dir.join("bin"), sub_bin));
-            }
-
-            let sub_sidecar = exe_dir.join("bin").join(&sidecar_name);
-            if sub_sidecar.exists() {
-                return Ok((exe_dir.join("bin"), sub_sidecar));
+            // 2. Walk up ancestor directories of current_exe (handles target/debug, target/release, relaunch_as_admin)
+            for ancestor in exe_dir.ancestors().skip(1).take(6) {
+                candidates.push(ancestor.join("bin").join("sing-box.exe"));
+                candidates.push(ancestor.join("bin").join(&sidecar_name));
+                candidates.push(ancestor.join("src-tauri").join("bin").join("sing-box.exe"));
+                candidates.push(ancestor.join("src-tauri").join("bin").join(&sidecar_name));
             }
         }
     }
 
-    // 2. Project root bin/sing-box.exe (when running from root)
-    let dev_bin_exe = PathBuf::from("bin/sing-box.exe");
-    if dev_bin_exe.exists() {
-        return Ok((PathBuf::from("bin"), dev_bin_exe));
-    }
+    // 3. Relative working directory paths
+    candidates.push(PathBuf::from("bin/sing-box.exe"));
+    candidates.push(PathBuf::from(&format!("bin/{}", sidecar_name)));
+    candidates.push(PathBuf::from("src-tauri/bin/sing-box.exe"));
+    candidates.push(PathBuf::from("../bin/sing-box.exe"));
+    candidates.push(PathBuf::from("sing-box.exe"));
 
-    // 3. src-tauri/bin/sing-box.exe
-    let src_tauri_bin = PathBuf::from("src-tauri/bin/sing-box.exe");
-    if src_tauri_bin.exists() {
-        return Ok((PathBuf::from("src-tauri/bin"), src_tauri_bin));
-    }
-
-    // 4. In parent bin/sing-box.exe (when current dir is src-tauri)
-    let parent_bin = PathBuf::from("../bin/sing-box.exe");
-    if parent_bin.exists() {
-        return Ok((PathBuf::from("../bin"), parent_bin));
-    }
-
-    // 5. Tauri resource resolver
-    if let Some(res_path) = app.path_resolver().resolve_resource("bin/sing-box.exe") {
-        if res_path.exists() {
-            if let Some(parent) = res_path.parent() {
-                return Ok((parent.to_path_buf(), res_path));
-            }
+    // 4. Tauri resource resolver paths
+    for res_key in [
+        "bin/sing-box.exe",
+        "../bin/sing-box.exe",
+        "_up_/bin/sing-box.exe",
+        "sing-box.exe",
+    ] {
+        if let Some(res_path) = app.path_resolver().resolve_resource(res_key) {
+            candidates.push(res_path);
         }
     }
 
-    let dev_root = PathBuf::from("sing-box.exe");
-    if dev_root.exists() {
-        return Ok((PathBuf::from("."), dev_root));
+    // 5. Previously staged copy in %LOCALAPPDATA%\ManjaVPN\runtime
+    candidates.push(runtime_dir.join("sing-box.exe"));
+
+    // 6. Compile-time project manifest fallback (when testing standalone .exe on dev workstation)
+    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
+        let m = PathBuf::from(manifest_dir);
+        candidates.push(m.join("bin").join("sing-box.exe"));
+        candidates.push(m.join("..").join("bin").join("sing-box.exe"));
     }
 
-    Err("Could not locate sing-box executable in install or dev directories.".into())
+    for cand in candidates {
+        if cand.is_file() {
+            let abs = fs::canonicalize(&cand)
+                .map(|p| strip_verbatim_prefix(p))
+                .unwrap_or(cand);
+            return Ok((runtime_dir, abs));
+        }
+    }
+
+    Err("Could not locate sing-box.exe in install, runtime, or project bin/ directories.".into())
+}
+
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(stripped);
+    }
+    path
 }
 
 const EMBEDDED_WINTUN_DLL: &[u8] = include_bytes!("../bin/wintun.dll");
 
 fn resolve_wintun_dll(app: &AppHandle, work_dir: &Path) -> Option<PathBuf> {
-    // 1. In working directory
-    let direct = work_dir.join("wintun.dll");
-    if direct.exists() {
-        return Some(direct);
-    }
+    let mut candidates: Vec<PathBuf> = vec![work_dir.join("wintun.dll")];
 
-    // 2. Next to main application executable
     if let Ok(curr) = std::env::current_exe() {
         if let Some(parent) = curr.parent() {
-            let cand = parent.join("wintun.dll");
-            if cand.exists() {
-                return Some(cand);
-            }
-            let cand_bin = parent.join("bin").join("wintun.dll");
-            if cand_bin.exists() {
-                return Some(cand_bin);
-            }
-            // Tauri NSIS bundle extraction paths
-            let up_cand = parent.join("_up_").join("bin").join("wintun.dll");
-            if up_cand.exists() {
-                return Some(up_cand);
-            }
-            let res_cand = parent.join("resources").join("bin").join("wintun.dll");
-            if res_cand.exists() {
-                return Some(res_cand);
+            candidates.push(parent.join("wintun.dll"));
+            candidates.push(parent.join("bin").join("wintun.dll"));
+            candidates.push(parent.join("_up_").join("bin").join("wintun.dll"));
+            candidates.push(parent.join("resources").join("bin").join("wintun.dll"));
+            for ancestor in parent.ancestors().skip(1).take(6) {
+                candidates.push(ancestor.join("bin").join("wintun.dll"));
+                candidates.push(ancestor.join("src-tauri").join("bin").join("wintun.dll"));
             }
         }
     }
 
-    // 3. In project root bin and dev paths
-    let root_wintun = PathBuf::from("bin/wintun.dll");
-    if root_wintun.exists() {
-        return Some(root_wintun);
-    }
+    candidates.push(PathBuf::from("bin/wintun.dll"));
+    candidates.push(PathBuf::from("src-tauri/bin/wintun.dll"));
+    candidates.push(PathBuf::from("../bin/wintun.dll"));
 
-    let src_tauri_wintun = PathBuf::from("src-tauri/bin/wintun.dll");
-    if src_tauri_wintun.exists() {
-        return Some(src_tauri_wintun);
-    }
-
-    let parent_wintun = PathBuf::from("../bin/wintun.dll");
-    if parent_wintun.exists() {
-        return Some(parent_wintun);
-    }
-
-    // 4. In app resource resolver
-    if let Some(res) = app.path_resolver().resolve_resource("bin/wintun.dll") {
-        if res.exists() {
-            return Some(res);
-        }
-    }
-    if let Some(res) = app.path_resolver().resolve_resource("../bin/wintun.dll") {
-        if res.exists() {
-            return Some(res);
-        }
-    }
-    if let Some(res) = app.path_resolver().resolve_resource("wintun.dll") {
-        if res.exists() {
-            return Some(res);
+    for res_key in ["bin/wintun.dll", "../bin/wintun.dll", "_up_/bin/wintun.dll", "wintun.dll"] {
+        if let Some(res) = app.path_resolver().resolve_resource(res_key) {
+            candidates.push(res);
         }
     }
 
-    // 5. Embedded Self-Extraction Fallback:
-    // If not found anywhere on disk, extract embedded wintun driver to work_dir or app dir
-    let extraction_targets = [
-        work_dir.join("wintun.dll"),
-        if let Ok(curr) = std::env::current_exe() {
-            curr.parent().map(|p| p.join("wintun.dll")).unwrap_or_else(|| PathBuf::from("wintun.dll"))
-        } else {
-            PathBuf::from("wintun.dll")
-        },
-        if let Ok(curr) = std::env::current_exe() {
-            curr.parent().map(|p| p.join("bin").join("wintun.dll")).unwrap_or_else(|| PathBuf::from("bin/wintun.dll"))
-        } else {
-            PathBuf::from("bin/wintun.dll")
-        },
-        std::env::temp_dir().join("manja_vpn").join("wintun.dll"),
-    ];
+    for cand in candidates {
+        if cand.is_file() {
+            return Some(strip_verbatim_prefix(cand));
+        }
+    }
 
-    for target in &extraction_targets {
-        if let Some(p) = target.parent() {
-            let _ = fs::create_dir_all(p);
-        }
-        if let Ok(()) = fs::write(target, EMBEDDED_WINTUN_DLL) {
-            let _ = app.emit_all("vpn-log", "[System] Deployed embedded Wintun kernel driver.");
-            return Some(target.clone());
-        }
+    // Self-extraction fallback from embedded bytes into guaranteed-writable work_dir
+    let target = work_dir.join("wintun.dll");
+    if let Some(p) = target.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    if fs::write(&target, EMBEDDED_WINTUN_DLL).is_ok() {
+        let _ = app.emit_all("vpn-log", "[System] Deployed embedded Wintun kernel driver.");
+        return Some(target);
+    }
+
+    let tmp_target = std::env::temp_dir().join("ManjaVPN").join("wintun.dll");
+    if let Some(p) = tmp_target.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    if fs::write(&tmp_target, EMBEDDED_WINTUN_DLL).is_ok() {
+        return Some(tmp_target);
     }
 
     None
