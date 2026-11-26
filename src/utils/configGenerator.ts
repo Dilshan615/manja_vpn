@@ -308,10 +308,12 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
 
   const warpDomains = settings.enableWarp
     ? [...googleAndGeminiDomains, ...extraAiDomains]
-    : googleAndGeminiDomains;
+    : [];
 
-  const endpoints: any[] = [
-    {
+  const endpoints: any[] = [];
+
+  if (settings.enableWarp && warpDomains.length > 0) {
+    endpoints.push({
       type: 'wireguard',
       tag: 'warp-ep',
       address: ['172.16.0.2/32', '2606:4700:110::2/128'],
@@ -328,23 +330,23 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
         },
       ],
       detour: 'proxy',
-    },
-  ];
+    });
 
-  routeRules.push({
-    domain_suffix: warpDomains,
-    domain_keyword: ['google', 'gemini', 'antigravity', 'aistudio', 'cloudcode'],
-    action: 'resolve',
-    server: 'remote-dns',
-    strategy: 'prefer_ipv6',
-  });
+    routeRules.push({
+      domain_suffix: warpDomains,
+      domain_keyword: ['google', 'gemini', 'antigravity', 'aistudio', 'cloudcode'],
+      action: 'resolve',
+      server: 'remote-dns',
+      strategy: 'prefer_ipv6',
+    });
 
-  routeRules.push({
-    domain_suffix: warpDomains,
-    domain_keyword: ['google', 'gemini', 'antigravity', 'aistudio', 'cloudcode'],
-    action: 'route',
-    outbound: 'warp-ep',
-  });
+    routeRules.push({
+      domain_suffix: warpDomains,
+      domain_keyword: ['google', 'gemini', 'antigravity', 'aistudio', 'cloudcode'],
+      action: 'route',
+      outbound: 'warp-ep',
+    });
+  }
 
   if (settings.bypassLan !== false) {
     routeRules.push({
@@ -382,7 +384,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     },
     inbounds,
     outbounds,
-    endpoints,
+    endpoints: endpoints.length > 0 ? endpoints : undefined,
     route: {
       default_domain_resolver: 'local-dns',
       rules: routeRules,

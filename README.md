@@ -23,52 +23,60 @@
 
 **Manja VPN** is a modern, lightweight, high-performance desktop VPN client for Windows. Built with **Tauri (Rust)** and **React 18 + TypeScript**, it leverages the bleeding-edge **`sing-box` universal proxy core** and kernel-level **`wintun.dll`** virtual network adapter to deliver maximum throughput with minimal system footprint (< 30MB RAM idle).
 
-Unlike traditional clunky VPN applications, Manja VPN features:
-- **3-Button Smart Modes**: Plain-language presets so anyone can switch between maximum browsing speed, full-system gaming TUN, or AI unlock with one click.
-- **Dedicated AI Unlocking (Gemini, ChatGPT, Antigravity IDE)**: Dual-Stack Cloudflare WARP WireGuard routing to Singapore edge nodes that completely resolves *"Gemini isn't currently supported in your country"* errors and ISP geoblocks.
+### Key Highlights:
+- **3-Button Smart Modes**: Plain-language presets so anyone can switch between maximum browsing speed, dedicated AI unlock, or full-system gaming TUN with one click.
+- **Dedicated AI Unlocking (Gemini, ChatGPT, Claude, Antigravity IDE)**: Dual-Stack Cloudflare WARP WireGuard routing to Singapore edge nodes (`2606:4700:110::`) that completely resolves *"Gemini isn't currently supported in your country"* errors and ISP geoblocks.
+- **Loopback & IPC Bypass**: Local traffic (`127.0.0.1`, `localhost`, local debug ports) automatically bypasses the proxy to guarantee Antigravity IDE and local servers function without looping.
+- **Automatic UAC Elevation for TUN Mode**: Starting "Full PC & Games" mode automatically prompts for standard Windows UAC elevation if the app is launched non-admin, ensuring the Wintun adapter binds seamlessly.
+- **Privacy-First & Clean UI**: Completely hides sensitive Server IPs, Hostnames, Ports, and UUIDs across the dashboard and server lists.
+- **Minimal & Clean Console Logs**: Silenced verbose debug traces (`"level": "error"`) displaying only user-friendly status milestones.
 - **Crash-Proof Windows 11 24H2 Engine**: Direct `api-ms-win-core-synch-l1-2-0.dll` linkage eliminating the widespread Windows 11 `vertdll.dll 0xc0000005` access violation bug.
 - **System Tray Integration**: Full background minimization, tray icon context menus, and single-instance safety.
 
 ---
 
-## 🚀 Key Features
+## 🚀 Three Smart Operation Modes
 
-### 1. 🎛️ 3-Button Smart Tunnel Modes
 Say goodbye to confusing proxy terms, complex routing tables, and routing YAML files. Choose your mode with one tap:
 
-| Mode | Icon | Under the Hood | Best For | Administrator Rights |
+| Mode | Icon | Routing Architecture | Best For | Admin Rights |
 | :--- | :---: | :--- | :--- | :---: |
-| **Everyday Browsing** | 🚀 | Windows WinINet System Proxy (`127.0.0.1:2080`) mixed SOCKS5/HTTP | YouTube 4K, downloads, social media, web browsing with absolute zero lag | **No** (Standard User) |
-| **AI & Work Unlock** *(Recommended)* | 🧠 | VLESS Direct + Dual-Stack Cloudflare WARP WireGuard Chaining (Singapore IPv6) | **Google Gemini, Antigravity IDE, Claude, ChatGPT, GitHub Copilot** | **No** (Standard User) |
-| **Full PC & Games** | 🎮 | Kernel-level TUN adapter (`wintun.dll`) with strict global IP routing | Online multiplayer games (Valorant, Steam, Discord), CLI tools, torrents, all PC apps | **Yes** (Auto-fallback to proxy if non-admin) |
+| **Everyday Browsing** | 🚀 | **Pure Direct VLESS / Proxy** (WinINet System Proxy `127.0.0.1:2080`, TCP Fast Open enabled, zero Cloudflare WARP detour overhead) | YouTube 4K, downloads, social media, web browsing with absolute lowest ping | **No** (Standard User) |
+| **AI & Work Unlock** *(Recommended)* | 🧠 | **VLESS Direct + Dual-Stack Cloudflare WARP WireGuard** (Singapore IPv6 detour for Google AI, Gemini, Antigravity IDE, Claude, ChatGPT, with loopback bypass) | **Google Gemini, Antigravity IDE, Claude, ChatGPT, GitHub Copilot** | **No** (Standard User) |
+| **Full PC & Games** | 🎮 | **Kernel-Level TUN Adapter (`wintun.dll`)** (Strict global IP routing, gaming-optimized MTU 1500 & full UDP packet support) | Online multiplayer games (Valorant, Steam, Discord), torrents, all PC apps | **Auto-Elevated** (Prompts UAC automatically) |
 
 > 💡 **Live Auto-Switching:** You can switch between presets while connected — the app automatically updates the active route without dropping your active session!
 
 ---
 
-### 2. 🤖 Google Gemini & AI Unblock Architecture
+## 🤖 Google Gemini & Antigravity IDE Unblock Architecture
+
 Certain international VPS providers (e.g. Linode, DigitalOcean Singapore) have IPv6 prefixes (`2600:3c15::`) mistakenly tagged by Google's internal geolocation databases as *"IR"* (Iran) or restricted regions. This causes Google Gemini and AI services to display:
 > *"Gemini isn’t currently supported in your country. Stay tuned!"*
 
 Manja VPN solves this at the core routing layer:
-1. **Cloudflare WARP Dual-Stack WireGuard Chaining**: Registers a dedicated Cloudflare WARP peer client (`client_id` reserved header + private key).
-2. **Deterministic Domain Routing**: All AI endpoints (`gemini.google.com`, `generativelanguage.googleapis.com`, `googleapis.com`, `openai.com`, `claude.ai`) are detoured through the WARP endpoint.
-3. **IPv6 Preference Strategy**: Resolves Google domains using Cloudflare Singapore IPv6 (`2606:4700:110::`), which returns `vXmutd: "SG"` in Google's `WIZ_global_data` token — granting 100% instant, unrestricted access.
+1. **Cloudflare WARP Dual-Stack WireGuard Chaining**: Registers a dedicated Cloudflare WARP peer client (`client_id` reserved header + private key, `mtu: 1420`).
+2. **Deterministic Domain Routing**: All AI endpoints (`gemini.google.com`, `generativelanguage.googleapis.com`, `googleapis.com`, `openai.com`, `claude.ai`) and Antigravity IDE services (`*.google.com`, `*.gstatic.com`, `*.googleusercontent.com`, `*.cloud.google.com`, `*.antigravity.*`) are detoured through the WARP endpoint.
+3. **Loopback Bypass**: Local IPC ports (`127.0.0.1`, `localhost`, `.local`, `.internal`) route directly to `direct` outbound, preventing IDE local servers and debuggers from proxy looping.
+4. **IPv6 Preference Strategy**: Resolves Google domains using Cloudflare Singapore IPv6 (`2606:4700:110::`), which returns `vXmutd: "SG"` in Google's `WIZ_global_data` token — granting 100% instant, unrestricted access.
 
 ```
 [User Browser / Antigravity IDE]
                │
+               ├── Localhost / 127.0.0.1 ──► [Direct Outbound] ──► Local IDE Services (No Loop)
+               │
                ▼
    [Manja VPN sing-box Core]
                │
-      Is domain Google/AI?
-      ├── YES ──► [Cloudflare WARP WireGuard (Singapore IPv6)] ──► Google Gemini / AI APIs (SG Unlocked)
+      Is domain Google/AI/Antigravity?
+      ├── YES ──► [Cloudflare WARP WireGuard (Singapore IPv6)] ──► Google Gemini / Antigravity (SG Unlocked)
       └── NO  ──► [VLESS / Shadowsocks Outbound Server]        ──► Normal Internet (Ultra-Low Ping)
 ```
 
 ---
 
-### 3. 🛡️ Windows 11 24H2 Stability & Crash Elimination
+## 🛡️ Windows 11 24H2 Stability & Crash Elimination
+
 Users on Windows 11 Build 26100+ (24H2) frequently experience crashes in modern Tauri/Rust apps with:
 `Faulting module name: vertdll.dll, Exception code: 0xc0000005 (Access Violation)`.
 
@@ -79,17 +87,24 @@ Manja VPN includes native architectural fixes:
 
 ---
 
-### 4. 🗔 System Tray & Background Minimization
+## 🗔 System Tray & Background Minimization
+
 - **Minimize (`_`) & Close (`X`) Behavior**: Minimizes to the Windows System Notification Area (System Tray) without terminating the active VPN connection.
 - **Tray Menu**: Right-click context menu with options to *Show Window*, *Quick Connect*, *Quick Disconnect*, and *Exit Manja VPN*.
 - **Emergency Kill Switch**: Automatically disables the Windows WinINet system proxy and halts child processes on exit so your normal internet connection is never left broken.
 
 ---
 
-### 5. 📊 Real-Time Telemetry & History
-- **Live Traffic Meters**: Real-time Upload/Download speeds, Ping latency (ms), and active TCP/UDP connection counters via Clash API integration (`127.0.0.1:9090`).
-- **Telemetry History**: Automatically logs past connection sessions with total data consumed, average speed, and session duration.
-- **Export Analytics**: One-click JSON data export for usage audits.
+## 📊 Privacy-First Dashboard & Telemetry
+
+- **Zero Information Leakage**: Server IP addresses, Hostnames, Ports, and UUIDs are completely hidden from the Dashboard and Server cards to protect user privacy.
+- **Clean Console**: Filters verbose internal packet debug lines, showing only essential milestones:
+  - `[System] Ready to connect.`
+  - `[System] Connecting...`
+  - `[System] Connected Successfully.`
+  - `[System] Disconnected.`
+- **Live Traffic Meters**: Real-time Upload/Download speeds, Ping latency (ms), and active connection counters via Clash API integration (`127.0.0.1:9090`).
+- **Telemetry History**: Automatically logs past connection sessions with total data consumed and session duration (with one-click JSON export).
 
 ---
 
@@ -117,20 +132,21 @@ manja_vpn/
 │   ├── admin.manifest            # UAC execution level & Windows 10/11 manifest
 │   └── src/
 │       ├── main.rs               # App entrypoint, tray handler, raw-dylib synch fix
-│       ├── vpn.rs                # sing-box process management, WinINet proxy toggles
-│       └── wintun.rs             # Wintun adapter validation & admin checks
+│       └── vpn.rs                # sing-box process management, WinINet proxy toggles, UAC elevation
 ├── src/                          # React 18 Frontend
 │   ├── components/
 │   │   ├── TitleBar.tsx          # Custom draggable titlebar with minimize/close
-│   │   ├── Dashboard.tsx         # Connection circle, speedometers, latency badge
+│   │   ├── HeroConnectionHub.tsx # Central connection ring, uptime, privacy-first status badge
+│   │   ├── LiveTelemetry.tsx     # Real-time downlink/uplink speed gauges & sparkline chart
 │   │   ├── SettingsDrawer.tsx    # 3-Button Smart Mode selection drawer
-│   │   ├── ServerDrawer.tsx      # Server profiles list, add, ping test
-│   │   ├── ConsoleDrawer.tsx     # Real-time sing-box log viewer
-│   │   ├── DataHistoryDrawer.tsx # Session history & data usage analytics
+│   │   ├── ServerDrawer.tsx      # Server profiles list, add, ping test (IPs hidden)
+│   │   ├── LogDrawer.tsx         # Clean, sanitized console status viewer
+│   │   ├── DataHistoryScreen.tsx # Session history & data usage analytics
+│   │   ├── Sidebar.tsx           # Collapsible Cyberpunk left navigation panel
 │   │   └── ErrorBoundary.tsx     # Graceful UI exception catchers
 │   ├── utils/
-│   │   ├── configGenerator.ts    # Generates sing-box config.json with WARP detour
-│   │   └── dataHistory.ts        # Persistent connection history store
+│   │   ├── configGenerator.ts    # Generates sing-box config.json with WARP detour & loopback bypass
+│   │   └── linkParser.ts         # VLESS/VMess/Trojan/SS link parser
 │   ├── App.tsx                   # Main state coordinator & keyboard shortcuts
 │   └── index.css                 # Tailwind CSS styles & Cyberpunk glowing theme
 └── package.json                  # Frontend dependencies and build scripts
@@ -177,16 +193,16 @@ The optimized standalone executable will be generated at:
 ## ❓ Troubleshooting & FAQ
 
 ### Q1: Google Gemini says "Gemini isn't currently supported in your country"?
-👉 Open the **Tunnel Mode** drawer in Manja VPN and click **`AI & Work Unlock`**. The app will immediately detour Google and Gemini API domains through a dedicated Singapore Cloudflare WARP IPv6 tunnel.
+👉 Open the **Connection Mode** drawer in Manja VPN and select **`AI & Work Unlock`**. The app will immediately detour Google and Gemini API domains through a dedicated Singapore Cloudflare WARP IPv6 tunnel.
 
-### Q2: TUN Mode doesn't start or shows an error?
-👉 TUN mode requires Administrator privileges to bind the kernel network adapter via `wintun.dll`. Right-click `Manja VPN.exe` and select **Run as administrator**. If you run as a standard user, Manja VPN will automatically fall back to **Everyday Browsing (System Proxy Mode)**.
+### Q2: Antigravity IDE local server cannot connect?
+👉 Handled automatically! Manja VPN includes high-priority loopback routing rules (`127.0.0.1`, `localhost`, local ports) that route directly to `direct` outbound, ensuring local IDE services and IPC communicate locally without proxy interception.
 
-### Q3: App closes to tray and cannot be found?
+### Q3: TUN Mode doesn't start or asks for Administrator rights?
+👉 TUN mode binds the kernel network adapter via `wintun.dll`. If Manja VPN is running as a standard user, it will automatically prompt standard Windows UAC elevation for `sing-box.exe` to run with the required network adapter permissions.
+
+### Q4: App closes to tray and cannot be found?
 👉 Look at the bottom-right of your Windows Taskbar (near the clock). Click the `^` arrow to view hidden icons and find the **Manja VPN** tray icon. Click it to restore the window.
-
-### Q4: Windows Defender shows a SmartScreen alert on first run?
-👉 Because this is an unsigned community executable, Windows Defender SmartScreen may display an alert. Click **More Info** ➔ **Run Anyway**.
 
 ---
 
