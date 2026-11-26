@@ -5,13 +5,13 @@ import {
   Sliders,
   BarChart3,
   Terminal,
+  Settings,
   ChevronLeft,
   ChevronRight,
-  Shield,
 } from 'lucide-react';
 import { VpnStatus } from '../types/vpn';
 
-export type ActiveTab = 'dashboard' | 'servers' | 'config' | 'history' | 'logs';
+export type ActiveTab = 'dashboard' | 'servers' | 'config' | 'history' | 'logs' | 'settings';
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -70,19 +70,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
       color: 'text-amber-400',
       activeBg: 'bg-amber-500/15 border-amber-400/40 text-amber-300 shadow-[0_0_15px_rgba(245,158,11,0.15)]',
     },
+    {
+      id: 'settings' as ActiveTab,
+      label: 'SETTINGS',
+      icon: Settings,
+      color: 'text-pink-400',
+      activeBg: 'bg-pink-500/15 border-pink-400/40 text-pink-300 shadow-[0_0_15px_rgba(236,72,153,0.15)]',
+    },
   ];
 
   return (
     <aside
       className={`relative z-30 flex flex-col justify-between border-r border-white/5 bg-[#07090E] transition-all duration-300 select-none ${
-        collapsed ? 'w-16' : 'w-56 sm:w-60'
+        collapsed ? 'w-14' : 'w-44 sm:w-48'
       }`}
     >
       {/* Brand & Mini-Logo */}
-      <div className="p-3 border-b border-white/5 flex items-center justify-between">
-        <div className="flex items-center space-x-2.5 overflow-hidden">
-          <div className="flex-shrink-0 relative flex items-center justify-center w-8 h-8 rounded-xl bg-cyan-950/50 border border-cyan-500/30 text-cyan-400 shadow-[0_0_15px_rgba(0,240,255,0.2)]">
-            <Shield className="w-4 h-4 text-cyan-300" />
+      <div className="p-2.5 border-b border-white/5 flex items-center justify-between">
+        <div className="flex items-center space-x-2 overflow-hidden">
+          <div className="flex-shrink-0 relative flex items-center justify-center w-7 h-7 rounded-xl bg-black/60 border border-cyan-500/30 shadow-[0_0_15px_rgba(0,240,255,0.2)] overflow-hidden">
+            <img src="/app-icon.png" alt="Manja VPN" className="w-4 h-4 object-contain" />
             <span
               className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-black ${
                 isConnected
@@ -99,7 +106,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 MANJA VPN
               </span>
               <span className="text-[9px] font-mono tracking-wider text-slate-400 truncate">
-                CYBERNET v2.0
+                FAST & SECURE
               </span>
             </div>
           )}
@@ -115,7 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Navigation List */}
-      <nav className="flex-1 px-2 py-4 space-y-1.5 overflow-y-auto">
+      <nav className="flex-1 px-2 py-2.5 space-y-1 overflow-y-auto">
         {navItems.map((item) => {
           const isActive = activeTab === item.id;
           const Icon = item.icon;
@@ -123,8 +130,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               key={item.id}
               onClick={() => onSelectTab(item.id)}
-              className={`w-full flex items-center rounded-xl font-mono text-xs transition-all ${
-                collapsed ? 'justify-center p-3' : 'justify-between px-3 py-2.5'
+              className={`w-full flex items-center rounded-xl font-mono text-[11px] transition-all ${
+                collapsed ? 'justify-center p-2.5' : 'justify-between px-2.5 py-2'
               } border ${
                 isActive
                   ? item.activeBg
@@ -132,7 +139,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }`}
               title={collapsed ? item.label : undefined}
             >
-              <div className="flex items-center space-x-3 overflow-hidden">
+              <div className="flex items-center space-x-2.5 overflow-hidden">
                 <Icon className={`w-4 h-4 flex-shrink-0 ${isActive ? item.color : 'text-slate-400'}`} />
                 {!collapsed && (
                   <span className={`tracking-wider truncate ${isActive ? 'font-bold' : ''}`}>
@@ -152,9 +159,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       {/* Bottom Live Status Pill */}
-      <div className="p-3 border-t border-white/5">
+      <div className="p-2.5 border-t border-white/5">
         <div
-          className={`flex items-center rounded-xl p-2.5 border transition-all ${
+          className={`flex items-center rounded-xl p-2 border transition-all ${
             isConnected
               ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300 shadow-[0_0_15px_rgba(16,185,129,0.15)]'
               : isConnecting
@@ -162,7 +169,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               : 'bg-black/30 border-white/5 text-slate-400'
           } ${collapsed ? 'justify-center' : 'justify-between'}`}
         >
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-1.5 truncate">
             <span
               className={`w-2 h-2 rounded-full flex-shrink-0 ${
                 isConnected
@@ -173,8 +180,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }`}
             />
             {!collapsed && (
-              <span className="text-[11px] font-mono font-bold tracking-wider uppercase">
-                {status?.state || 'Disconnected'}
+              <span className="text-[10px] font-mono font-bold tracking-wider truncate">
+                {isConnected
+                  ? 'Connected'
+                  : isConnecting
+                  ? 'Connecting...'
+                  : 'Disconnected'}
               </span>
             )}
           </div>

@@ -7,6 +7,7 @@ import { HeroConnectionHub } from './components/HeroConnectionHub';
 import { LiveTelemetry } from './components/LiveTelemetry';
 import { ServerDrawer } from './components/ServerDrawer';
 import { SettingsDrawer } from './components/SettingsDrawer';
+import { SettingsScreen } from './components/SettingsScreen';
 import { LogDrawer } from './components/LogDrawer';
 import { DataHistoryScreen } from './components/DataHistoryScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -14,7 +15,7 @@ import { useVpnStorage } from './hooks/useVpnStorage';
 import { parseShareLink } from './utils/linkParser';
 import { generateSingBoxConfig } from './utils/configGenerator';
 import { VpnStatus, TrafficDataPoint, DataSessionRecord } from './types/vpn';
-import { Wifi, Cpu, ShieldCheck } from 'lucide-react';
+import { Wifi, Cpu, ShieldCheck, Lock } from 'lucide-react';
 
 export const App: React.FC = () => {
   const {
@@ -26,6 +27,7 @@ export const App: React.FC = () => {
     updateProfileLatency,
     settings,
     updateSettings,
+    resetSettings,
     history,
     addSessionRecord,
     clearHistory,
@@ -34,8 +36,8 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
   const [logs, setLogs] = useState<string[]>([
-    `[System] Manja VPN Client initialized at ${new Date().toLocaleTimeString()}`,
-    `[System] Ready. Click INITIALIZE / CONNECT to start proxy gateway.`,
+    `[System] Manja VPN started at ${new Date().toLocaleTimeString()}`,
+    `[System] Ready to connect.`,
   ]);
   const [status, setStatus] = useState<VpnStatus>({
     state: 'Disconnected',
@@ -49,7 +51,6 @@ export const App: React.FC = () => {
   const [trafficHistory, setTrafficHistory] = useState<TrafficDataPoint[]>([]);
   const [publicIp, setPublicIp] = useState<string>('Checking...');
   const [isIpMasked, setIsIpMasked] = useState<boolean>(true);
-  const [isSwitchingMode, setIsSwitchingMode] = useState<boolean>(false);
 
   // Session data accumulation refs
   const sessionStartTimeRef = useRef<number | null>(null);
@@ -78,6 +79,20 @@ export const App: React.FC = () => {
 
   // Append log helper that works synchronously
   const appendLog = useCallback((msg: string) => {
+    if (!msg) return;
+    const lower = msg.toLowerCase();
+    // Filter out normal disconnect, socket shutdown, and context canceled log noise
+    if (
+      lower.includes('use of closed network connection') ||
+      lower.includes('dns: lookup failed') ||
+      lower.includes('connection reset by peer') ||
+      lower.includes('broken pipe') ||
+      lower.includes('operation canceled') ||
+      lower.includes('context canceled') ||
+      lower.includes('ws: close')
+    ) {
+      return;
+    }
     setLogs((prev) => [...prev.slice(-400), msg]);
   }, []);
 
@@ -379,24 +394,19 @@ export const App: React.FC = () => {
     }
   };
 
+  const isConfigLocked = status.state === 'Connected' || status.state === 'Connecting';
+
   const handleSmartSettingsChange = async (
     partial: Partial<typeof settings>,
-    autoReconnect: boolean = false
+    _autoReconnect: boolean = false
   ) => {
-    const merged = { ...settings, ...partial };
-    updateSettings(partial);
-    appendLog(`[UI] Switched connection mode to: ${(merged.preset || merged.mode).toUpperCase()}`);
-
-    if (
-      autoReconnect &&
-      activeProfile &&
-      (status.state === 'Connected' || status.state === 'Connecting')
-    ) {
-      setIsSwitchingMode(true);
-      appendLog('[System] Automatically switching active VPN tunnel to new mode...');
-      await startWithSettings(activeProfile, merged);
-      setIsSwitchingMode(false);
+    if (statusRef.current.state === 'Connected' || statusRef.current.state === 'Connecting') {
+      appendLog('[UI LOCKED] Disconnect VPN to modify settings or servers.');
+      return;
     }
+    updateSettings(partial);
+    const merged = { ...settings, ...partial };
+    appendLog(`[UI] Switched connection mode to: ${(merged.preset || merged.mode).toUpperCase()}`);
   };
 
   // Connect / Disconnect Handler
@@ -452,6 +462,10 @@ export const App: React.FC = () => {
 
   // Import from clipboard
   const handleImportClipboard = async () => {
+    if (isConfigLocked) {
+      appendLog('[UI LOCKED] Disconnect VPN to modify settings or servers.');
+      return;
+    }
     try {
       const text = await navigator.clipboard.readText();
       const parsed = parseShareLink(text);
@@ -475,13 +489,9 @@ export const App: React.FC = () => {
       <TitleBar
         status={status}
         mode={
-          settings?.preset === 'ai_unlock'
-            ? 'AI UNLOCK'
-            : settings?.preset === 'full_tun'
-            ? 'FULL PC & GAMING'
-            : settings?.preset === 'downloading'
-            ? 'HIGH-SPEED DL'
-            : 'ALL MODE'
+          settings?.preset === 'warp_mode' || settings?.enableWarp
+            ? 'WARP AI MODE'
+            : 'NORMAL MODE'
         }
       />
 
@@ -501,42 +511,55 @@ export const App: React.FC = () => {
         <main className="flex-1 h-full overflow-hidden flex flex-col bg-[#07090E] relative">
           <ErrorBoundary fallbackTab={() => setActiveTab('dashboard')} onErrorLog={appendLog}>
             {activeTab === 'dashboard' && (
-              <div className="flex-1 p-5 overflow-y-auto flex flex-col justify-between max-w-4xl mx-auto w-full space-y-4">
+              <div className="flex-1 p-3.5 sm:p-4 overflow-y-auto flex flex-col justify-between max-w-3xl mx-auto w-full space-y-2.5">
                 {/* Active Node Quick Banner */}
-                <div className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-black/40 border border-cyan-500/10 shadow-[0_0_15px_rgba(0,240,255,0.03)]">
-                  <div className="flex items-center space-x-3">
-                    <div className="p-2 rounded-xl bg-cyan-950/40 border border-cyan-500/20 text-cyan-400">
+                <div className="flex items-center justify-between px-3.5 py-2 rounded-2xl bg-black/40 border border-cyan-500/10 shadow-[0_0_15px_rgba(0,240,255,0.03)]">
+                  <div className="flex items-center space-x-2.5 min-w-0">
+                    <div className="p-2 rounded-xl bg-cyan-950/40 border border-cyan-500/20 text-cyan-400 shrink-0">
                       <Wifi className="w-4 h-4" />
                     </div>
-                    <div>
-                      <div className="text-[10px] font-mono text-slate-400 uppercase tracking-widest">
-                        ACTIVE GATEWAY
+                    <div className="truncate">
+                      <div className="text-[10px] font-mono text-slate-400 uppercase tracking-wider">
+                        SELECTED SERVER
                       </div>
-                      <div className="text-xs font-bold font-mono text-slate-200">
-                        {activeProfile ? activeProfile.name : 'NO SERVER SELECTED'}
+                      <div className="text-xs font-bold text-slate-200 truncate">
+                        {activeProfile ? activeProfile.name : 'No Server Selected'}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center space-x-2">
+                  <div className="flex items-center space-x-2 shrink-0">
                     <button
                       onClick={() => setActiveTab('config')}
-                      className="text-xs font-mono px-3 py-1.5 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 text-purple-300 transition-all"
-                      title="Switch Operation Mode"
+                      title={
+                        isConfigLocked
+                          ? 'Disconnect VPN to modify settings or servers'
+                          : 'Switch Connection Mode'
+                      }
+                      className={`flex items-center space-x-1.5 text-[11px] font-mono px-2.5 py-1.5 rounded-xl bg-purple-500/10 border border-purple-500/30 text-purple-300 transition-all ${
+                        isConfigLocked ? 'opacity-60' : 'hover:bg-purple-500/20'
+                      }`}
                     >
-                      {settings?.preset === 'ai_unlock'
-                        ? 'MODE: AI UNLOCK'
-                        : settings?.preset === 'full_tun'
-                        ? 'MODE: GAMING'
-                        : settings?.preset === 'downloading'
-                        ? 'MODE: DOWNLOADING'
-                        : 'MODE: ALL / NORMAL'}
+                      {isConfigLocked && <Lock className="w-3 h-3 text-amber-400" />}
+                      <span>
+                        {settings?.preset === 'warp_mode' || settings?.enableWarp
+                          ? 'AI & WORK (WARP)'
+                          : 'NORMAL MODE'}
+                      </span>
                     </button>
                     <button
                       onClick={() => setActiveTab('servers')}
-                      className="text-xs font-mono px-3 py-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 transition-all"
+                      title={
+                        isConfigLocked
+                          ? 'Disconnect VPN to modify settings or servers'
+                          : 'Select Server'
+                      }
+                      className={`flex items-center space-x-1.5 text-[11px] font-mono px-2.5 py-1.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 transition-all ${
+                        isConfigLocked ? 'opacity-60' : 'hover:bg-cyan-500/20'
+                      }`}
                     >
-                      CHANGE NODE
+                      {isConfigLocked && <Lock className="w-3 h-3 text-amber-400" />}
+                      <span>SERVERS</span>
                     </button>
                   </div>
                 </div>
@@ -560,18 +583,18 @@ export const App: React.FC = () => {
                 />
 
                 {/* Bottom Status Bar */}
-                <footer className="flex items-center justify-between text-[11px] font-mono text-slate-400 px-2 pt-1 border-t border-white/5">
-                  <div className="flex items-center space-x-4">
+                <footer className="flex items-center justify-between text-[10px] font-mono text-slate-400 px-2 pt-1 border-t border-white/5">
+                  <div className="flex items-center space-x-3">
                     <span className="flex items-center space-x-1">
-                      <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>CORE: SING-BOX v1.14</span>
+                      <Cpu className="w-3 h-3 text-cyan-400" />
+                      <span>Status: {status.state === 'Connected' ? 'Protected' : 'Standby'}</span>
                     </span>
                     <span className="flex items-center space-x-1">
-                      <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
-                      <span>DNS: {(settings?.dnsProvider || 'CLOUDFLARE').toUpperCase()}</span>
+                      <ShieldCheck className="w-3 h-3 text-purple-400" />
+                      <span>DNS: {(settings?.dnsProvider || 'Cloudflare').toUpperCase()}</span>
                     </span>
                   </div>
-                  <div>MANJA NEURAL ENGINE 2030 // HIGH PERFORMANCE</div>
+                  <div>MANJA VPN // SECURE CLIENT</div>
                 </footer>
               </div>
             )}
@@ -581,12 +604,23 @@ export const App: React.FC = () => {
                 embedded
                 profiles={profiles}
                 activeProfileId={activeProfileId}
+                isLocked={isConfigLocked}
                 onSelectProfile={(id) => {
+                  if (isConfigLocked) {
+                    appendLog('[UI LOCKED] Disconnect VPN to modify settings or servers.');
+                    return;
+                  }
                   setActiveProfileId(id);
                   appendLog(`[UI] Active profile changed to: "${profiles.find((p) => p.id === id)?.name}"`);
                 }}
                 onImportClipboard={handleImportClipboard}
-                onDeleteProfile={removeProfile}
+                onDeleteProfile={(id) => {
+                  if (isConfigLocked) {
+                    appendLog('[UI LOCKED] Disconnect VPN to modify settings or servers.');
+                    return;
+                  }
+                  removeProfile(id);
+                }}
                 onPingAll={handlePingAll}
               />
             )}
@@ -596,8 +630,7 @@ export const App: React.FC = () => {
                 embedded
                 settings={settings}
                 onUpdateSettings={handleSmartSettingsChange}
-                isConnected={status.state === 'Connected' || status.state === 'Connecting'}
-                isSwitching={isSwitchingMode}
+                isConnected={isConfigLocked}
               />
             )}
 
@@ -613,6 +646,16 @@ export const App: React.FC = () => {
                 embedded
                 logs={logs}
                 onClearLogs={() => setLogs([])}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsScreen
+                settings={settings}
+                onUpdateSettings={(partial) => handleSmartSettingsChange(partial, false)}
+                onResetSettings={resetSettings}
+                onClearHistory={clearHistory}
+                isLocked={isConfigLocked}
               />
             )}
           </ErrorBoundary>

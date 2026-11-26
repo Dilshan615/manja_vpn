@@ -74,11 +74,11 @@
     "windows": [
       {
         "label": "main",
-        "title": "MANJA VPN // CYBERPUNK 2030",
-        "width": 1080,
-        "height": 720,
-        "minWidth": 960,
-        "minHeight": 640,
+        "title": "Manja VPN",
+        "width": 820,
+        "height": 580,
+        "minWidth": 760,
+        "minHeight": 520,
         "resizable": true,
         "fullscreen": false,
         "decorations": false,

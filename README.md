@@ -24,9 +24,12 @@
 **Manja VPN** is a modern, lightweight, high-performance desktop VPN client for Windows. Built with **Tauri (Rust)** and **React 18 + TypeScript**, it combines the **`sing-box v1.14.4` universal proxy core** with an embedded **`wintun.dll` kernel-level virtual network adapter** to deliver maximum throughput, full UDP/XUDP support, and minimal system footprint (< 30MB RAM idle).
 
 ### ✨ Key Highlights
-- **4-Card Smart Operation Modes**: Instant one-click presets for **All Mode / Normal Using** *(Default)*, **AI & Work Unlock**, **Full PC & Gaming**, and **High-Speed Downloading** — no complex YAML or routing rules required.
-- **Pure Direct Gaming TUN Mode**: Completely disables local HTTP/SOCKS proxy layers and resets Windows System Proxy (`ProxyEnable = 0`), routing all system TCP & UDP (`xudp`) packets directly from the kernel `ManjaTun` adapter (`MTU 1500`, `endpoint_independent_nat: true`) straight to your VPS with zero WARP detour overhead.
-- **Dedicated AI Unlocking (Gemini, ChatGPT, Claude, Antigravity IDE, Cursor)**: Dual-Stack Cloudflare WARP WireGuard chaining to Singapore IPv6 edge nodes (`2606:4700:110::`) that completely eliminates *"Gemini isn't currently supported in your country"* region blocks.
+- **Universal 3X-UI VLESS Engine (All ISP Packages)**: Seamlessly supports any 3X-UI link with custom SNI/Host spoofing (Dialog Zoom, Mobitel Zoom, SLT, etc.), WebSocket (`ws` + `?ed=2048`), TCP HTTP Obfuscation (`headerType=http`), HTTPUpgrade, gRPC, Reality (`pbk`/`sid`/`spx`), TLS, and ALPN negotiation.
+- **Zero-DNS-Loop Architecture (`lookup [domain]: deadline exceeded` Fix)**: Automatically pre-resolves VLESS/proxy server domains to IPv4 before starting the `sing-box` core while preserving custom SNI & Host headers, eliminating infinite DNS loops in kernel TUN mode.
+- **Active Connection Configuration Lock**: Prevents accidental config corruption or crash states by strictly locking mode switching, server switching, link imports, and settings modification while the VPN tunnel is `Connected` or `Connecting`.
+- **2-Card High-Speed Smart Operation Modes**: Instant one-click presets for **Normal Mode** *(Default – Direct High-Speed Connection like NetMod)* and **Cloudflare WARP Mode** *(AI & Work Unlock)* — no complex YAML or routing rules required.
+- **Direct High-Speed Normal Mode**: Routes all PC traffic (browsers, downloads, games, Discord Voice/Screen Share, WhatsApp Desktop) directly through your VLESS/VPS outbound with Wintun kernel TUN (`auto_route: true`) + System Proxy, TCP Fast Open, and 8192 DNS caching with zero WARP detour overhead.
+- **Dedicated Cloudflare WARP AI Mode (Gemini, ChatGPT, Claude, Antigravity IDE, Cursor)**: Dual-Stack Cloudflare WARP WireGuard chaining to Singapore IPv6 edge nodes (`2606:4700:110::`, `mtu: 1420`) with kernel-level Wintun interception, process-level rules, Google IP CIDR routing, and localhost loopback bypass.
 - **Row-by-Row Gateway Nodes & Line-by-Line Code Inspector**: Sleek full-width server profile rows featuring protocol/security/network/flow badges, live latency pills, and an expandable syntax-highlighted `sing-box` JSON Code Inspector with **Mask / Reveal** secret protection and one-click **Copy JSON**.
 - **Embedded `wintun.dll` & Self-Healing Runtime**: Compiles `wintun.dll` directly inside the Rust executable (`include_bytes!`) and automatically deploys it side-by-side with `sing-box.exe`, while writing runtime configs and WARP credentials to `%LOCALAPPDATA%\ManjaVPN\runtime` (zero `Program Files` permission errors).
 - **Smart UAC Elevation & Clean Process Lifecycle**: Launches directly without prompts when already running as Administrator or in System Proxy modes, and seamlessly elevates `sing-box.exe` via Windows UAC when starting TUN mode as a standard user.
@@ -35,50 +38,52 @@
 
 ---
 
-## 🚀 Four Smart Operation Modes
+## 🚀 Two High-Speed Smart Operation Modes
 
 Choose your mode with a single click — DNS, ports, WebRTC/UDP, and kernel routing configure themselves automatically:
 
-| Mode | Icon | Routing Architecture | Best For | Admin Rights |
-| :--- | :---: | :--- | :--- | :---: |
-| **All Mode / Normal Using** *(Default)* | 💠 | **Balanced Direct Kernel TUN (`ManjaTun`)** (`auto_route: true`, `strict_route: false`, full TCP & UDP/WebRTC, zero WARP overhead) | Chrome/Edge, YouTube, **Discord (Voice & Screen Share)**, **WhatsApp Desktop**, Telegram, daily apps | **Auto-Elevated** (Skips prompt if already Admin) |
-| **AI & Work Unlock** | ✨ | **Direct Proxy + Dual-Stack Cloudflare WARP WireGuard** (Singapore IPv6 detour for Google AI, Gemini, Antigravity IDE, Claude, ChatGPT, Cursor + localhost IPC bypass) | **Google Gemini, AI Studio, Antigravity IDE, Claude, ChatGPT, Cursor** | **No** (Standard User) |
-| **Full PC & Gaming** | 🎮 | **Pure Direct Kernel TUN (`ManjaTun` / `wintun.dll`)** (Local proxy disabled, `ProxyEnable = 0`, `auto_route` + `strict_route: true`, `MTU 1500`, full UDP `xudp` & `endpoint_independent_nat`) | Online multiplayer games (Valorant, CS2, Steam, Discord voice), emulators, lowest gaming ping | **Auto-Elevated** (Skips prompt if already Admin) |
-| **High-Speed Downloading** | ⬇️ | **Max-Throughput Direct TUN (`ManjaTun`)** (`MTU 1500`, `TCP Fast Open`, `8192` DNS cache, unthrottled QUIC/UDP + optional `h2mux` 8x connection multiplexing) | Torrents, IDM, Steam/Epic game downloads, 4K/8K video & large file transfers | **Auto-Elevated** (Skips prompt if already Admin) |
+| Mode | Badge | Routing Architecture | Best For |
+| :--- | :---: | :--- | :--- |
+| **Normal Mode** *(Default)* | `NORMAL MODE` | **Direct Wintun Kernel TUN (`ManjaTun`, `auto_route: true`, `mtu: 1500`) + System Proxy (`127.0.0.1:2080`)** (`TCP Fast Open`, `8192` DNS cache, full TCP & UDP/WebRTC, zero WARP overhead) | Browsing, YouTube, high-speed downloads (IDM, Torrents, Steam), online games, **Discord (Voice & Screen Share)**, **WhatsApp Desktop** |
+| **Cloudflare WARP Mode** | `WARP AI MODE` | **Wintun Kernel TUN (`ManjaTun`) + System Proxy (`127.0.0.1:2080`) + Dual-Stack Cloudflare WARP WireGuard Detour** (`mtu: 1420`, Singapore IPv6 detour for Google/Gemini/AI domains, `process_name` capture for `Antigravity.exe` & `language_server`, Google IP CIDR blocks, gRPC/WebSocket streams + `127.0.0.1` loopback bypass) | **Google Gemini, AI Studio, Antigravity IDE, ChatGPT, Claude, Cursor & all AI tools** |
 
 > 💡 **Live Auto-Switching:** Switching modes while connected automatically rebuilds the `sing-box` configuration and hot-switches the active tunnel seamlessly.
 
 ---
 
-## 🎮 Pure Direct TUN Architecture (Full PC & Games)
+## ⚡ Normal Mode Architecture (Default – Maximum Raw Speed)
 
-In **Full PC & Games** mode, Manja VPN eliminates all local proxy middlemen for minimum gaming ping and full NAT/UDP compatibility:
-- **Zero Local Proxy Overhead**: Local `mixed` HTTP/SOCKS5 inbound is omitted and Windows System Proxy is explicitly disabled (`ProxyEnable = 0`).
-- **Kernel-to-VPS Packet Path**: All system TCP & UDP traffic enters `ManjaTun` (`stack: "system"`, `mtu: 1500`, `endpoint_independent_nat: true`) and routes directly to the VLESS/VMess/Trojan/Shadowsocks outbound with `packet_encoding: "xudp"`.
-- **Loop-Free Server Egress & DNS Hijacking**: Explicit direct bypass rules for your VPS server IP/domain plus `hijack-dns` on port `53` and `sing-box v1.14.4` native direct `local-dns` resolution prevent TUN routing loops and dial timeouts.
+In **Normal Mode**, Manja VPN operates like a ultra-fast direct client with zero WARP detour hops:
+- **Dual Inbound Coverage**: Activates both `ManjaTun` (`stack: "system"`, `mtu: 1500`, `auto_route: true`, `endpoint_independent_nat: true`, `udp_timeout: "5m"`) and Local System Proxy (`127.0.0.1:2080`) so browsers, download managers (IDM/Torrents/Steam), online games, Discord Voice/Screen Share, and WhatsApp calls all route directly through your VPS.
+- **High-Throughput Tuning**: Enforces `tcp_fast_open: true`, `packet_encoding: "xudp"`, an `8192`-entry DNS cache, and optional 8x `h2mux` multiplexing.
 
 ---
 
-## 🤖 Google Gemini & Antigravity IDE Unblock Architecture
+## 🤖 Cloudflare WARP Mode (Google Gemini & Antigravity IDE Unblock Architecture)
 
-Certain international VPS IPv6 ranges are misclassified by Google's geolocation databases, triggering *"Gemini isn’t currently supported in your country."*
+Why does **Google Gemini** work in a browser proxy while **Antigravity IDE** fails without Kernel TUN?
+- Browsers obey the Windows System Proxy (`127.0.0.1:2080`), whereas **Antigravity IDE** spawns native background child processes (`language_server_windows_x64.exe`, `Antigravity.exe`) that make direct gRPC/HTTP2 calls on TCP port 443 and completely ignore Windows WinINet proxy settings.
 
-Manja VPN resolves this automatically in **AI & Work Unlock** mode:
-1. **Cloudflare WARP Dual-Stack WireGuard Endpoint**: Automatically provisions and caches a Cloudflare WARP WireGuard keypair & client reservation (`%LOCALAPPDATA%\ManjaVPN\warp_account.json`, `mtu: 1420`) with an instant built-in bootstrap fallback.
-2. **Targeted AI Domain Detour**: Routes Google AI & Antigravity IDE endpoints (`gemini.google.com`, `aistudio.google.com`, `generativelanguage.googleapis.com`, `cloudcode-pa.googleapis.com`, `*.google.com`, `*.gstatic.com`, `*.antigravity.*`, `chatgpt.com`, `claude.ai`, `cursor.com`) through `warp-ep` with `prefer_ipv6` DNS strategy.
-3. **Localhost & LAN Bypass**: Traffic to `localhost`, `127.0.0.0/8`, `::1/128`, `.local`, `.internal`, and private RFC1918 LAN subnets routes directly so Antigravity IDE language servers and local dev servers never loop through the proxy.
+Manja VPN solves this completely in **Cloudflare WARP Mode**:
+1. **Kernel-Level Wintun Capture (`ManjaTun`) + System Proxy**: Activates `ManjaTun` (`auto_route: true`) alongside `127.0.0.1:2080` so every direct gRPC socket opened by Antigravity IDE's language server is intercepted at the OS kernel level.
+2. **Cloudflare WARP Dual-Stack WireGuard Endpoint (`warp-ep`)**: Automatically provisions and caches a Cloudflare WARP WireGuard keypair (`%LOCALAPPDATA%\ManjaVPN\warp_account.json`, `mtu: 1420`) chained (`detour: "proxy"`) through your VLESS/VPS server, with dedicated `warp-dns` DoH resolution.
+3. **Triple-Layer Antigravity & AI Routing**:
+   - **Domain & Keyword Match**: Routes `gemini.google.com`, `aistudio.google.com`, `generativelanguage.googleapis.com`, `cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.sandbox.googleapis.com`, `cloudaicompanion.googleapis.com`, `codeassist-pa.googleapis.com`, `oauth2.googleapis.com`, `*.google.com`, `*.googleapis.com`, `*.gstatic.com`, `*.antigravity.*`, `chatgpt.com`, `claude.ai`, `cursor.com` through `warp-ep`.
+   - **Process-Level Match**: Explicitly routes `Antigravity.exe` and `language_server_windows_x64.exe` traffic through `warp-ep`.
+   - **Google API IP CIDR Match**: Routes direct IP connections to Google's `142.250.0.0/15`, `172.217.0.0/16`, `172.253.0.0/16`, `74.125.0.0/16`, `2404:6800::/32`, `2607:f8b0::/32` blocks through `warp-ep`.
+4. **Localhost & LAN Loopback Bypass**: Traffic to `localhost`, `127.0.0.0/8`, `::1/128`, `.local`, `.internal`, and private RFC1918 LAN subnets routes directly via `direct` outbound so Antigravity IDE local IPC ports never loop.
 
 ```text
-[Browser / Antigravity IDE / Desktop Apps]
+[Browser / Antigravity IDE + language_server_windows_x64.exe]
                │
-               ├── Localhost / 127.0.0.1 / LAN ──► [Direct Outbound] ──► Local IDE & Dev Servers (Zero Loop)
+               ├── Localhost / 127.0.0.1 / LAN IPC ──► [Direct Outbound] ──► Local IDE Language Server (Zero Loop)
                │
-               ▼
+               ▼ (Captured via Wintun Kernel TUN + System Proxy)
    [Manja VPN sing-box v1.14.4 Core]
                │
-      Is domain AI / Google / Antigravity? (AI & Work Unlock Mode)
-      ├── YES ──► [Cloudflare WARP WireGuard (Singapore IPv6)] ──► Gemini / Antigravity Unlocked
-      └── NO  ──► [Direct VLESS / VMess / Trojan / SS Server]  ──► Full-Speed Low-Latency Internet
+      Is traffic Antigravity IDE / Google AI / Gemini / Claude / OpenAI? (Cloudflare WARP Mode)
+      ├── YES ──► [VLESS/VPS ──► Cloudflare WARP WireGuard (Singapore IPv6)] ──► Antigravity IDE & Gemini Unlocked
+      └── NO  ──► [Direct VLESS / VMess / Trojan / SS Server]                ──► High-Speed Internet
 ```
 
 ---
@@ -105,13 +110,27 @@ The **Gateway Nodes & Profiles** vault (`ServerDrawer.tsx`) features a clean, pr
 
 ---
 
-## 🛠️ Supported Protocols
+## 🛠️ Supported Protocols & 3X-UI Variations
 
-- **VLESS**: XTLS-Reality (`xtls-rprx-vision`), TLS, uTLS (`chrome` / `firefox` / `safari`), TCP, WebSocket, gRPC, XUDP packet encoding
-- **VMess**: Auto/AEAD security, TLS, uTLS, TCP, WebSocket, XUDP packet encoding
-- **Trojan**: TLS, uTLS, TCP, WebSocket
-- **Shadowsocks**: Modern AEAD & 2022 ciphers (`2022-blake3-aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`)
-- **Custom Sing-Box JSON**: Direct outbound or full configuration JSON import
+- **Universal 3X-UI Support**:
+  - **VLESS**: XTLS-Reality (`xtls-rprx-vision`, `pbk`, `sid`, `spx`), TLS, uTLS (`chrome`, `firefox`, `safari`, `ios`, `randomized`), TCP, WebSocket (`ws` with early data `?ed=2048`), HTTPUpgrade, gRPC (`serviceName`), TCP HTTP Obfuscation (`headerType=http`), custom `sni` & `host` (ideal for Dialog/Mobitel Zoom packages)
+  - **VMess**: Auto/AEAD security, TLS, uTLS, TCP, WebSocket, gRPC, XUDP packet encoding, custom ALPN
+  - **Trojan**: TLS, uTLS, TCP, WebSocket, gRPC, custom SNI & Host
+  - **Shadowsocks**: Modern AEAD & 2022 ciphers (`2022-blake3-aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`)
+  - **Custom Sing-Box JSON**: Direct outbound or full configuration JSON import
+
+---
+
+## 🔒 Active Connection Configuration Lock
+
+To guarantee stability and prevent socket or routing conflicts:
+- Whenever the VPN is in **`Connected`** or **`Connecting`** state, all modification controls are **locked** (`opacity-50 cursor-not-allowed` with a visible Lock badge):
+  - Smart Mode switching (`Normal Mode` <-> `Cloudflare WARP Mode`) is locked.
+  - Adding new server links (`PASTE LINK` / `RAW JSON`) is locked.
+  - Selecting another gateway node or deleting existing profiles is locked.
+  - Settings changes (Multiplexing, Kill Switch) are locked.
+- Clicking on any locked control displays the prompt: **"Disconnect VPN to modify settings or servers"**.
+- Controls automatically **unlock** immediately upon clicking **Disconnect / Stop**.
 
 ---
 
@@ -138,7 +157,7 @@ manja_vpn/
 │   │   ├── HeroConnectionHub.tsx     # Holographic power ring, uptime & status banner
 │   │   ├── LiveTelemetry.tsx         # Real-time upload/download gauges & traffic graph
 │   │   ├── ServerDrawer.tsx          # Row-by-row gateway nodes & line-by-line code inspector
-│   │   ├── SettingsDrawer.tsx        # 3-Button Smart Mode selector & Kill Switch toggle
+│   │   ├── SettingsDrawer.tsx        # 2-Card Smart Mode selector (Normal Mode & Cloudflare WARP Mode) & Kill Switch
 │   │   ├── LogDrawer.tsx             # Sanitized real-time system & core log console
 │   │   ├── DataHistoryScreen.tsx     # Session history & bandwidth analytics
 │   │   └── ErrorBoundary.tsx         # Resilient UI error boundary
@@ -187,10 +206,10 @@ Generated release artifacts:
 
 ## ❓ Troubleshooting & FAQ
 
-- **Google Gemini shows *"Gemini isn't currently supported in your country"*?**
-  Open **Connection Mode** and select **`AI & Work Unlock`**. Google & AI traffic will automatically route via Cloudflare WARP IPv6 (Singapore).
-- **Online games or voice chat (UDP) need full-system VPN?**
-  Select **`Full PC & Games`** and click **Connect**. Approve the Windows UAC prompt if asked — Manja VPN will bind the `ManjaTun` kernel adapter with full `xudp` UDP support and disable local proxy overhead.
+- **Google Gemini or Antigravity IDE shows *"isn't currently supported in your country"*?**
+  Open **Smart Mode** and select **`Cloudflare WARP Mode`**. Manja VPN activates the `ManjaTun` kernel driver + Cloudflare WARP WireGuard detour (`warp-ep`) so both browser Gemini and Antigravity IDE's native `language_server` gRPC sockets route through Cloudflare WARP (Singapore).
+- **Online games, Discord Screen Share, WhatsApp calls, or high-speed downloads?**
+  Select **`Normal Mode`** (the default mode) and click **Connect**. Manja VPN binds the `ManjaTun` kernel adapter (`MTU 1500`, `TCP Fast Open`) directly to your VPS with zero WARP overhead.
 - **Antigravity IDE or localhost servers cannot connect while VPN is on?**
   Handled automatically — `localhost`, `127.0.0.0/8`, and private LAN IPs bypass both the Windows proxy and `sing-box` tunnel directly.
 - **Where does the app go when clicking `X` (Close)?**

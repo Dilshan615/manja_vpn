@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { appWindow } from '@tauri-apps/api/window';
-import { Minus, Square, Copy, X, Shield } from 'lucide-react';
+import { Minus, Square, Copy, X } from 'lucide-react';
 import { VpnStatus } from '../types/vpn';
 
 interface TitleBarProps {
@@ -87,8 +87,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({ status, mode }) => {
         className="flex-1 h-full flex items-center justify-between pr-4 cursor-default"
       >
         <div className="flex items-center space-x-2.5 pointer-events-none">
-          <div className="relative flex items-center justify-center w-6 h-6 rounded-lg bg-cyan-950/60 border border-cyan-500/30 text-cyan-400">
-            <Shield className="w-3.5 h-3.5 text-cyan-300" />
+          <div className="relative flex items-center justify-center w-6 h-6 rounded-lg bg-black/60 border border-cyan-500/30 overflow-hidden">
+            <img src="/app-icon.png" alt="Manja VPN" className="w-4 h-4 object-contain" />
           </div>
           <div className="flex items-center space-x-2">
             <span className="text-xs font-black tracking-widest bg-gradient-to-r from-cyan-400 via-sky-300 to-purple-400 bg-clip-text text-transparent">

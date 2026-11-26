@@ -2,15 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/tauri';
 import { AppSettings, ConnectionPreset } from '../types/vpn';
 import {
-  Layers,
+  Zap,
   Sparkles,
-  Gamepad2,
-  Download,
   CheckCircle2,
   Lock,
   ShieldCheck,
-  RefreshCw,
-  Zap,
 } from 'lucide-react';
 
 interface SettingsDrawerProps {
@@ -24,7 +20,7 @@ interface SettingsDrawerProps {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
-  preset: 'all_mode',
+  preset: 'normal_mode',
   mode: 'tun',
   socksPort: 2080,
   httpPort: 2081,
@@ -43,12 +39,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   settings = DEFAULT_SETTINGS,
   onUpdateSettings,
   isConnected = false,
-  isSwitching = false,
   isOpen = true,
   onClose,
   embedded = false,
 }) => {
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [lockNotice, setLockNotice] = useState<boolean>(false);
 
   useEffect(() => {
     invoke<boolean>('check_is_admin')
@@ -56,16 +52,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       .catch(() => setIsAdmin(false));
   }, []);
 
+  useEffect(() => {
+    if (!isConnected) {
+      setLockNotice(false);
+    }
+  }, [isConnected]);
+
   if (!isOpen && !embedded) return null;
 
+  const triggerLockAlert = () => {
+    setLockNotice(true);
+  };
+
   const activePreset: ConnectionPreset =
-    settings?.preset && ['all_mode', 'ai_unlock', 'full_tun', 'downloading'].includes(settings.preset)
-      ? settings.preset
-      : settings?.enableWarp
-      ? 'ai_unlock'
-      : settings?.strictRoute
-      ? 'full_tun'
-      : 'all_mode';
+    settings?.preset === 'warp_mode' || settings?.enableWarp
+      ? 'warp_mode'
+      : 'normal_mode';
 
   const ensureAdminForTunIfPossible = async () => {
     if (!isAdmin) {
@@ -78,10 +80,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   };
 
   const handleSelectPreset = async (preset: ConnectionPreset) => {
-    if (preset === 'all_mode') {
+    if (isConnected) {
+      triggerLockAlert();
+      return;
+    }
+    if (preset === 'normal_mode') {
       onUpdateSettings(
         {
-          preset: 'all_mode',
+          preset: 'normal_mode',
           mode: 'tun',
           enableWarp: false,
           strictRoute: false,
@@ -96,47 +102,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       return;
     }
 
-    if (preset === 'ai_unlock') {
+    if (preset === 'warp_mode') {
       onUpdateSettings(
         {
-          preset: 'ai_unlock',
-          mode: 'system_proxy',
+          preset: 'warp_mode',
+          mode: 'tun',
           enableWarp: true,
-          strictRoute: false,
-          dnsProvider: 'cloudflare',
-          bypassLan: true,
-          socksPort: 2080,
-          clashApiPort: 9090,
-        },
-        true
-      );
-      return;
-    }
-
-    if (preset === 'full_tun') {
-      onUpdateSettings(
-        {
-          preset: 'full_tun',
-          mode: 'tun',
-          enableWarp: false,
-          strictRoute: true,
-          dnsProvider: 'cloudflare',
-          bypassLan: true,
-          socksPort: 2080,
-          clashApiPort: 9090,
-        },
-        true
-      );
-      await ensureAdminForTunIfPossible();
-      return;
-    }
-
-    if (preset === 'downloading') {
-      onUpdateSettings(
-        {
-          preset: 'downloading',
-          mode: 'tun',
-          enableWarp: false,
           strictRoute: false,
           dnsProvider: 'cloudflare',
           bypassLan: true,
@@ -159,99 +130,93 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     accentBorder: string;
     accentBg: string;
     accentText: string;
+    footerTag: string;
   }[] = [
     {
-      id: 'all_mode',
-      title: 'All Mode / Normal Using',
-      badge: 'DEFAULT • DAILY APPS',
-      subtitle: 'Browsers, Discord (Voice & Screen Share), WhatsApp & Telegram',
+      id: 'normal_mode',
+      title: 'Normal Mode',
+      badge: 'DEFAULT • FASTEST',
+      subtitle: 'Best for everyday browsing, videos, gaming, Discord & WhatsApp.',
       description:
-        'Balanced Wintun TCP & UDP routing (auto_route, non-strict) for smooth daily browsing, YouTube, Discord Screen Share, and WhatsApp calls with zero WARP slowdown.',
-      icon: Layers,
+        'Fast and direct connection for all your daily apps and websites.',
+      icon: Zap,
       accentBorder: 'border-cyan-400 shadow-[0_0_20px_rgba(0,240,255,0.16)]',
       accentBg: 'bg-cyan-950/35',
       accentText: 'text-cyan-300',
+      footerTag: 'DIRECT CONNECTION',
     },
     {
-      id: 'ai_unlock',
-      title: 'AI & Work Unlock',
-      badge: 'GEMINI & AI',
-      subtitle: 'Google Gemini, ChatGPT, Claude & Antigravity IDE',
+      id: 'warp_mode',
+      title: 'AI & Work Mode (WARP)',
+      badge: 'AI & WORK UNLOCK',
+      subtitle: 'Unblocks Gemini, ChatGPT, Antigravity & AI tools.',
       description:
-        'Unblocks Google Gemini, AI tools, and coding IDEs automatically via Dual-Stack Cloudflare WARP routing with localhost loopback protection.',
+        'Safely connects your AI apps and coding tools without region blocks.',
       icon: Sparkles,
       accentBorder: 'border-purple-400 shadow-[0_0_20px_rgba(139,92,246,0.18)]',
       accentBg: 'bg-purple-950/35',
       accentText: 'text-purple-300',
-    },
-    {
-      id: 'full_tun',
-      title: 'Full PC & Gaming',
-      badge: isAdmin ? 'ADMIN READY • LOW PING' : 'LOWEST PING',
-      subtitle: 'Valorant, CS2, Steam, Emulators & Competitive Multiplayer',
-      description:
-        'Pure Direct Wintun kernel tunnel (strict_route, MTU 1500, XUDP) straight to your VPS for minimum gaming ping and full NAT UDP forwarding.',
-      icon: Gamepad2,
-      accentBorder: 'border-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.18)]',
-      accentBg: 'bg-emerald-950/35',
-      accentText: 'text-emerald-300',
-    },
-    {
-      id: 'downloading',
-      title: 'High-Speed Downloading',
-      badge: 'MAX BANDWIDTH',
-      subtitle: 'Torrents, IDM, Steam/Epic Downloads & Large 4K/8K Files',
-      description:
-        'Tuned for maximum raw throughput via direct Wintun (MTU 1500), TCP Fast Open, high-capacity DNS caching, and unthrottled parallel streams.',
-      icon: Download,
-      accentBorder: 'border-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.18)]',
-      accentBg: 'bg-amber-950/30',
-      accentText: 'text-amber-300',
+      footerTag: 'CLOUDFLARE WARP',
     },
   ];
 
   const getActiveModeLabel = () => {
-    switch (activePreset) {
-      case 'all_mode':
-        return 'Mode: All Mode / Normal Using';
-      case 'ai_unlock':
-        return 'Mode: AI & Work Unlock';
-      case 'full_tun':
-        return 'Mode: Full PC & Gaming';
-      case 'downloading':
-        return 'Mode: High-Speed Downloading';
-    }
+    return activePreset === 'warp_mode'
+      ? 'Active: AI & Work Mode (WARP)'
+      : 'Active: Normal Mode';
   };
 
   const content = (
-    <div className="space-y-5 select-none">
+    <div className="space-y-4 select-none">
       {/* Clean Header */}
       {embedded && (
-        <div className="pb-4 border-b border-white/5 flex items-center justify-between">
+        <div className="pb-3 border-b border-white/5 flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <div className="p-2.5 rounded-xl bg-cyan-950/40 border border-cyan-500/30 text-cyan-400">
+            <div className="p-2 rounded-xl bg-cyan-950/40 border border-cyan-500/30 text-cyan-400">
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold tracking-wide text-slate-100">
-                Choose Your Operation Mode
+              <h1 className="text-base font-bold tracking-wide text-slate-100">
+                Choose Your Connection Mode
               </h1>
               <p className="text-xs text-slate-400">
-                Select one of the 4 optimized presets — Wintun, DNS, UDP/WebRTC, and routing adapt automatically.
+                Pick Normal Mode for daily use or AI & Work Mode to unblock Gemini and AI tools.
               </p>
             </div>
           </div>
 
           {isConnected && (
-            <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-emerald-950/50 border border-emerald-500/30 text-emerald-300 text-xs font-mono">
-              <RefreshCw className={`w-3.5 h-3.5 ${isSwitching ? 'animate-spin' : ''}`} />
-              <span>{isSwitching ? 'SWITCHING...' : 'AUTO-SWITCH ACTIVE'}</span>
+            <div
+              title="Disconnect VPN to modify settings or servers"
+              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-amber-950/60 border border-amber-500/40 text-amber-300 text-xs font-mono"
+            >
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
+              <span>LOCKED WHILE CONNECTED</span>
             </div>
           )}
         </div>
       )}
 
-      {/* 4 Clean Responsive Mode Cards (2x2 Grid) */}
+      {/* Lock Banner when VPN is Connected / Connecting */}
+      {isConnected && (
+        <div
+          className={`flex items-center justify-between p-3.5 rounded-2xl border text-xs font-mono transition-all ${
+            lockNotice
+              ? 'bg-rose-950/50 border-rose-500/60 text-rose-200 shadow-[0_0_15px_rgba(244,63,94,0.25)]'
+              : 'bg-amber-950/30 border-amber-500/30 text-amber-300'
+          }`}
+        >
+          <div className="flex items-center space-x-2.5">
+            <Lock className="w-4 h-4 shrink-0 text-amber-400" />
+            <span className="font-bold">Disconnect VPN to modify settings or servers</span>
+          </div>
+          <span className="text-[10px] uppercase px-2 py-0.5 rounded bg-black/40 border border-white/10">
+            ACTIVE TUNNEL LOCK
+          </span>
+        </div>
+      )}
+
+      {/* 2 Clean Responsive Mode Cards (Left: Normal Mode, Right: Cloudflare WARP Mode) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {presets.map((item) => {
           const Icon = item.icon;
@@ -260,10 +225,20 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <button
               key={item.id}
               type="button"
+              aria-disabled={isConnected}
+              title={
+                isConnected
+                  ? 'Disconnect VPN to modify settings or servers'
+                  : `Switch to ${item.title}`
+              }
               onClick={() => handleSelectPreset(item.id)}
-              className={`relative p-4 sm:p-5 rounded-2xl border text-left flex flex-col justify-between transition-all duration-200 ${
+              className={`relative p-5 rounded-2xl border text-left flex flex-col justify-between transition-all duration-200 ${
+                isConnected ? 'opacity-50 cursor-not-allowed' : ''
+              } ${
                 isSelected
                   ? `${item.accentBg} ${item.accentBorder}`
+                  : isConnected
+                  ? 'bg-[#0B0F19] border-white/10'
                   : 'bg-[#0B0F19] border-white/10 hover:border-white/25 hover:bg-[#0E1422]'
               }`}
             >
@@ -280,13 +255,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   </div>
 
                   <span
-                    className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${
+                    className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full border flex items-center space-x-1 ${
                       isSelected
                         ? `${item.accentText} border-current bg-black/40`
                         : 'text-slate-400 border-white/10 bg-black/30'
                     }`}
                   >
-                    {item.badge}
+                    {isConnected && <Lock className="w-2.5 h-2.5 mr-1 text-amber-400" />}
+                    <span>{item.badge}</span>
                   </span>
                 </div>
 
@@ -304,49 +280,27 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
               <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-[11px] font-mono">
                 <span className={isSelected ? item.accentText : 'text-slate-500'}>
-                  {isSelected ? 'ACTIVE MODE' : 'CLICK TO ACTIVATE'}
+                  {isConnected
+                    ? isSelected
+                      ? 'ACTIVE MODE (LOCKED)'
+                      : 'LOCKED — DISCONNECT FIRST'
+                    : isSelected
+                    ? 'ACTIVE MODE'
+                    : 'CLICK TO ACTIVATE'}
                 </span>
-                <span className="text-[10px] text-slate-500">
-                  {item.id === 'ai_unlock' ? 'WARP + PROXY' : 'DIRECT WINTUN'}
-                </span>
+                <span className="text-[10px] text-slate-500">{item.footerTag}</span>
               </div>
             </button>
           );
         })}
       </div>
 
-      {/* Optional High-Concurrency Multiplexing Toggle when High-Speed Downloading is selected */}
-      {activePreset === 'downloading' && (
-        <div className="flex items-center justify-between p-4 rounded-2xl bg-amber-950/20 border border-amber-500/30">
-          <div className="flex items-start space-x-3 pr-4">
-            <div className="p-2 rounded-xl bg-amber-950/60 border border-amber-500/30 text-amber-300 mt-0.5">
-              <Zap className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="text-sm font-bold text-slate-200">
-                High-Concurrency Multiplexing (`h2mux` • 8 Connections){' '}
-                <span className="text-xs font-normal text-amber-300/80">(For sing-box Mux Servers)</span>
-              </div>
-              <div className="text-xs text-slate-400 mt-0.5">
-                Enable `multiplex` (`max_connections: 8`) if your VPS inbound supports `sing-mux`. Leave off for standard Xray / Reality Vision servers.
-              </div>
-            </div>
-          </div>
-          <input
-            type="checkbox"
-            checked={Boolean(settings?.enableMultiplex)}
-            onChange={(e) => onUpdateSettings({ enableMultiplex: e.target.checked }, true)}
-            className="accent-amber-400 w-5 h-5 cursor-pointer flex-shrink-0"
-          />
-        </div>
-      )}
-
       {/* Automatic Background Status Summary */}
-      <div className="p-4 rounded-2xl bg-[#0B0F19] border border-white/5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
+      <div className="p-3.5 rounded-2xl bg-[#0B0F19] border border-white/5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
         <div className="flex items-center space-x-2">
           <span className="w-2 h-2 rounded-full bg-emerald-400" />
           <span>
-            <strong>Automatic Setup:</strong> Leak-free Cloudflare DNS, LAN/Loopback protection, and Wintun adapter routing are managed automatically.
+            <strong>Smart Protection:</strong> Safe DNS and local Wi-Fi protection are configured automatically.
           </span>
         </div>
         <span className="text-[11px] font-mono text-cyan-300 bg-cyan-950/40 px-2.5 py-1 rounded-lg border border-cyan-500/20">
@@ -355,32 +309,49 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       </div>
 
       {/* Single Optional Safety Switch */}
-      <div className="flex items-center justify-between p-4 rounded-2xl bg-[#0B0F19] border border-white/10">
+      <div
+        onClick={() => {
+          if (isConnected) triggerLockAlert();
+        }}
+        title={isConnected ? 'Disconnect VPN to modify settings or servers' : undefined}
+        className={`flex items-center justify-between p-3.5 rounded-2xl bg-[#0B0F19] border border-white/10 ${
+          isConnected ? 'opacity-50 cursor-not-allowed' : ''
+        }`}
+      >
         <div className="flex items-start space-x-3 pr-4">
           <div className="p-2 rounded-xl bg-amber-950/40 border border-amber-500/30 text-amber-400 mt-0.5">
             <Lock className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-sm font-bold text-slate-200">
-              Safety Kill Switch <span className="text-xs font-normal text-slate-400">(Optional)</span>
+            <div className="text-xs font-bold text-slate-200">
+              Safety Kill Switch <span className="text-[11px] font-normal text-slate-400">(Optional)</span>
             </div>
-            <div className="text-xs text-slate-400 mt-0.5">
-              Automatically pause internet if the VPN connection drops unexpectedly, so your real IP is never exposed.
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              Automatically pause internet if the VPN drops unexpectedly, keeping your connection private.
             </div>
           </div>
         </div>
         <input
           type="checkbox"
+          disabled={isConnected}
           checked={Boolean(settings?.killSwitch)}
-          onChange={(e) => onUpdateSettings({ killSwitch: e.target.checked }, false)}
-          className="accent-amber-400 w-5 h-5 cursor-pointer flex-shrink-0"
+          onChange={(e) => {
+            if (isConnected) {
+              triggerLockAlert();
+              return;
+            }
+            onUpdateSettings({ killSwitch: e.target.checked }, false);
+          }}
+          className={`accent-amber-400 w-4 h-4 flex-shrink-0 ${
+            isConnected ? 'cursor-not-allowed' : 'cursor-pointer'
+          }`}
         />
       </div>
     </div>
   );
 
   if (embedded) {
-    return <div className="flex-1 flex flex-col h-full overflow-y-auto p-6 max-w-5xl mx-auto w-full">{content}</div>;
+    return <div className="flex-1 flex flex-col h-full overflow-y-auto p-4 sm:p-5 max-w-4xl mx-auto w-full">{content}</div>;
   }
 
   return (

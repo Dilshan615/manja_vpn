@@ -17,11 +17,13 @@ import {
   EyeOff,
   FileCode,
   Sparkles,
+  Lock,
 } from 'lucide-react';
 
 interface ServerDrawerProps {
   profiles?: VpnProfile[];
   activeProfileId?: string | null;
+  isLocked?: boolean;
   onSelectProfile: (id: string) => void;
   onImportClipboard: () => void;
   onDeleteProfile: (id: string) => void;
@@ -34,6 +36,7 @@ interface ServerDrawerProps {
 export const ServerDrawer: React.FC<ServerDrawerProps> = ({
   profiles = [],
   activeProfileId = null,
+  isLocked = false,
   onSelectProfile,
   onImportClipboard,
   onDeleteProfile,
@@ -48,6 +51,11 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
   const [expandedCodeIds, setExpandedCodeIds] = useState<Record<string, boolean>>({});
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [lockAlert, setLockAlert] = useState(false);
+
+  const triggerLockAlert = () => {
+    setLockAlert(true);
+  };
 
   if (!isOpen && !embedded) return null;
 
@@ -314,15 +322,12 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
             </div>
             <div>
               <div className="flex items-center space-x-2">
-                <h1 className="text-base font-bold font-mono tracking-wider text-slate-100">
-                  GATEWAY NODES & PROFILES [{safeProfiles.length}]
+                <h1 className="text-base font-bold tracking-wide text-slate-100">
+                  Server List [{safeProfiles.length}]
                 </h1>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-500/30 text-cyan-400">
-                  PURE DIRECT TUN & PROXY
-                </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Full-width row view with expandable row-by-row code inspector & low-latency egress routing
+                Choose a server to connect or paste a new server link from your clipboard.
               </p>
             </div>
           </div>
@@ -337,22 +342,51 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
               <span>PING ALL</span>
             </button>
             <button
-              onClick={onImportClipboard}
-              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-purple-950/60 border border-purple-500/40 text-purple-300 hover:text-white hover:border-purple-400 hover:bg-purple-900/50 transition-all text-xs font-mono shadow-[0_0_12px_rgba(139,92,246,0.15)] active:scale-95"
-              title="Import VLESS / VMess / Trojan link from clipboard"
+              onClick={() => {
+                if (isLocked) {
+                  triggerLockAlert();
+                  return;
+                }
+                onImportClipboard();
+              }}
+              aria-disabled={isLocked}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-purple-950/60 border border-purple-500/40 text-purple-300 transition-all text-xs font-mono shadow-[0_0_12px_rgba(139,92,246,0.15)] ${
+                isLocked
+                  ? 'opacity-50 cursor-not-allowed'
+                  : 'hover:text-white hover:border-purple-400 hover:bg-purple-900/50 active:scale-95'
+              }`}
+              title={
+                isLocked
+                  ? 'Disconnect VPN to modify settings or servers'
+                  : 'Import VLESS / VMess / Trojan link from clipboard'
+              }
             >
-              <Clipboard className="w-3.5 h-3.5" />
+              {isLocked ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Clipboard className="w-3.5 h-3.5" />}
               <span>PASTE LINK</span>
             </button>
             <button
-              onClick={() => setShowManual(!showManual)}
-              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border text-xs font-mono transition-all active:scale-95 ${
-                showManual
-                  ? 'bg-sky-600/30 border-sky-400 text-sky-200 shadow-[0_0_12px_rgba(14,165,233,0.3)]'
-                  : 'bg-sky-950/60 border-sky-500/40 text-sky-300 hover:text-white hover:border-sky-400'
+              onClick={() => {
+                if (isLocked) {
+                  triggerLockAlert();
+                  return;
+                }
+                setShowManual(!showManual);
+              }}
+              aria-disabled={isLocked}
+              title={
+                isLocked
+                  ? 'Disconnect VPN to modify settings or servers'
+                  : 'Import Raw sing-box JSON'
+              }
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border text-xs font-mono transition-all ${
+                isLocked
+                  ? 'opacity-50 cursor-not-allowed bg-sky-950/40 border-sky-500/20 text-sky-300'
+                  : showManual
+                  ? 'bg-sky-600/30 border-sky-400 text-sky-200 shadow-[0_0_12px_rgba(14,165,233,0.3)] active:scale-95'
+                  : 'bg-sky-950/60 border-sky-500/40 text-sky-300 hover:text-white hover:border-sky-400 active:scale-95'
               }`}
             >
-              <FileCode className="w-3.5 h-3.5" />
+              {isLocked ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <FileCode className="w-3.5 h-3.5" />}
               <span>RAW JSON</span>
             </button>
           </div>
@@ -382,8 +416,27 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
         </div>
       )}
 
+      {/* Lock Notice Banner when VPN is Connected / Connecting */}
+      {isLocked && (
+        <div
+          className={`flex items-center justify-between p-3.5 rounded-2xl border text-xs font-mono transition-all ${
+            lockAlert
+              ? 'bg-rose-950/50 border-rose-500/60 text-rose-200 shadow-[0_0_15px_rgba(244,63,94,0.25)]'
+              : 'bg-amber-950/30 border-amber-500/30 text-amber-300'
+          }`}
+        >
+          <div className="flex items-center space-x-2.5">
+            <Lock className="w-4 h-4 shrink-0 text-amber-400" />
+            <span className="font-bold">Disconnect VPN to modify settings or servers</span>
+          </div>
+          <span className="text-[10px] uppercase px-2 py-0.5 rounded bg-black/40 border border-white/10">
+            NODES LOCKED
+          </span>
+        </div>
+      )}
+
       {/* Manual Input Dropdown / RAW JSON Editor */}
-      {showManual && (
+      {showManual && !isLocked && (
         <div className="p-4 bg-[#080C14] border border-cyan-500/30 rounded-2xl space-y-3 shadow-[0_0_25px_rgba(0,0,0,0.7)] animate-in fade-in duration-200">
           <div className="flex items-center justify-between text-xs font-mono text-slate-300">
             <div className="flex items-center space-x-2">
@@ -501,8 +554,21 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
               >
                 {/* Main Node Row */}
                 <div
-                  onClick={() => onSelectProfile(p.id)}
-                  className="p-3.5 cursor-pointer flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
+                  onClick={() => {
+                    if (isLocked) {
+                      triggerLockAlert();
+                      return;
+                    }
+                    onSelectProfile(p.id);
+                  }}
+                  title={
+                    isLocked
+                      ? 'Disconnect VPN to modify settings or servers'
+                      : `Select ${p.name}`
+                  }
+                  className={`p-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 ${
+                    isLocked ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                  }`}
                 >
                   {/* Left Column: Index, Active Radio, Protocols, Node Name & Route Info */}
                   <div className="flex items-center space-x-3 min-w-0 flex-1">
@@ -617,12 +683,25 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (isLocked) {
+                          triggerLockAlert();
+                          return;
+                        }
                         onDeleteProfile(p.id);
                       }}
-                      className="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-500 hover:text-rose-400 transition-colors"
-                      title="Delete Node Profile"
+                      aria-disabled={isLocked}
+                      className={`p-1.5 rounded-lg transition-colors ${
+                        isLocked
+                          ? 'opacity-50 cursor-not-allowed text-slate-600'
+                          : 'hover:bg-rose-500/20 text-slate-500 hover:text-rose-400'
+                      }`}
+                      title={
+                        isLocked
+                          ? 'Disconnect VPN to modify settings or servers'
+                          : 'Delete Node Profile'
+                      }
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {isLocked ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Trash2 className="w-3.5 h-3.5" />}
                     </button>
                   </div>
                 </div>
@@ -712,7 +791,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
   );
 
   if (embedded) {
-    return <div className="flex-1 flex flex-col h-full overflow-hidden p-6 max-w-5xl mx-auto w-full">{content}</div>;
+    return <div className="flex-1 flex flex-col h-full overflow-hidden p-4 sm:p-5 max-w-4xl mx-auto w-full">{content}</div>;
   }
 
   return (

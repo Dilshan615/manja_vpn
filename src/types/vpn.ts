@@ -1,6 +1,6 @@
 export type ProtocolType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'custom';
 export type ProxyMode = 'tun' | 'system_proxy';
-export type ConnectionPreset = 'all_mode' | 'ai_unlock' | 'full_tun' | 'downloading';
+export type ConnectionPreset = 'normal_mode' | 'warp_mode';
 
 export interface VpnProfile {
   id: string;
@@ -15,12 +15,15 @@ export interface VpnProfile {
   security?: string; // 'none' | 'tls' | 'reality'
   insecure?: boolean; // Disables TLS certificate hostname validation
   sni?: string;
-  fp?: string; // uTLS fingerprint: 'chrome' | 'firefox' | 'safari' | 'ios'
+  fp?: string; // uTLS fingerprint: 'chrome' | 'firefox' | 'safari' | 'ios' | 'randomized'
+  alpn?: string[]; // ALPN protocols: ['h2', 'http/1.1']
+  headerType?: string; // 'none' | 'http' (for 3X-UI TCP HTTP obfuscation)
   pbk?: string; // Reality public key
   sid?: string; // Reality short id
+  spx?: string; // Reality spiderX
   flow?: string; // xtls-rprx-vision
-  path?: string; // ws path
-  host?: string; // ws host
+  path?: string; // ws / httpupgrade / http path
+  host?: string; // ws / http / custom ISP host header
   serviceName?: string; // grpc service name
   rawConfig?: any; // If imported directly as sing-box outbound/JSON
   latency?: number; // ms
@@ -41,6 +44,13 @@ export interface AppSettings {
   dnsProvider: 'cloudflare' | 'google' | 'quad9' | 'custom';
   customDns: string;
   autoConnectOnLaunch: boolean;
+  launchOnStartup?: boolean;
+  minimizeToTrayOnClose?: boolean;
+  systemProxyMode?: boolean;
+  blockAdsAndTrackers?: boolean;
+  localSocksPort?: number;
+  localHttpPort?: number;
+  allowLanConnections?: boolean;
 }
 
 export interface DataSessionRecord {

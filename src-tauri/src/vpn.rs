@@ -200,7 +200,10 @@ impl VpnManager {
         }
 
         let effective_mode = server_info.mode.clone();
-        let adapted_config = config_json;
+
+        // Pre-resolve server domain to IPv4 BEFORE starting sing-box so TUN (auto_route: true)
+        // never triggers an infinite DNS lookup loop on the VLESS/proxy server hostname.
+        let adapted_config = pre_resolve_server_domain_in_config(&app_handle, &config_json, &server_info.server);
 
         // Prepare Cloudflare WARP credentials if WARP endpoint is enabled, then write runtime config.json
         let (final_config_json, needs_bg_warp_reg) =
@@ -359,7 +362,7 @@ impl VpnManager {
                 std::thread::spawn(move || {
                     let reader = BufReader::new(stdout);
                     for line in reader.lines().flatten() {
-                        if line.contains("FATAL") || line.contains("ERROR") {
+                        if (line.contains("FATAL") || line.contains("ERROR")) && !is_normal_close_log(&line) {
                             let _ = app_handle_out.emit_all("vpn-log", format!("[Core Error] {}", line));
                         }
                     }
@@ -372,7 +375,7 @@ impl VpnManager {
                 std::thread::spawn(move || {
                     let reader = BufReader::new(stderr);
                     for line in reader.lines().flatten() {
-                        if line.contains("FATAL") || line.contains("ERROR") {
+                        if (line.contains("FATAL") || line.contains("ERROR")) && !is_normal_close_log(&line) {
                             let _ = app_handle_err.emit_all("vpn-log", format!("[Core Error] {}", line));
                         }
                     }
@@ -496,21 +499,24 @@ impl VpnManager {
 
             if connected {
                 #[cfg(windows)]
-                if mode_clone == "system_proxy" {
+                {
                     set_windows_system_proxy(true, "127.0.0.1:2080");
-                    match check_proxy_connectivity("127.0.0.1:2080") {
-                        Ok((exit_ip, _rtt_ms)) => {
-                            let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
-                            let _ = app_handle_monitor.emit_all("vpn-verified-ip", exit_ip);
-                        }
-                        Err(_) => {
-                            let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
+                    if mode_clone == "tun" {
+                        let _ = app_handle_monitor.emit_all(
+                            "vpn-log",
+                            "[System] Connected Successfully (Direct High-Speed TUN + System Proxy Active).",
+                        );
+                    } else {
+                        match check_proxy_connectivity("127.0.0.1:2080") {
+                            Ok((exit_ip, _rtt_ms)) => {
+                                let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
+                                let _ = app_handle_monitor.emit_all("vpn-verified-ip", exit_ip);
+                            }
+                            Err(_) => {
+                                let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
+                            }
                         }
                     }
-                } else {
-                    // For Direct TUN Modes (All Mode, Full PC & Gaming, High-Speed Downloading), keep Windows System Proxy disabled
-                    set_windows_system_proxy(false, "");
-                    let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully (Direct Kernel TUN Active).");
                 }
 
                 let transitioned = {
@@ -1233,6 +1239,18 @@ struct WarpAccountCache {
     client_id: String,
 }
 
+fn is_normal_close_log(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    lower.contains("use of closed network connection")
+        || lower.contains("dns: lookup failed")
+        || lower.contains("connection reset by peer")
+        || lower.contains("broken pipe")
+        || lower.contains("operation canceled")
+        || lower.contains("context canceled")
+        || lower.contains("ws: close")
+        || lower.contains("close network connection")
+}
+
 fn default_bootstrap_warp() -> WarpAccountCache {
     WarpAccountCache {
         private_key: "4KbPlPxXGXnIwjT1TIPwfZgOITVEoQX/SydWERkzq3c=".to_string(),
@@ -1398,4 +1416,180 @@ fn prepare_warp_in_config(
         .replace("\"reserved\": \"AAAA\"", &format!("\"reserved\": \"{}\"", acct.client_id));
 
     (updated, needs_bg_refresh)
+}
+
+/// Resolves a hostname to an IPv4 address using the OS resolver (`ToSocketAddrs`),
+/// with a fallback to Cloudflare/Google DoH (`curl.exe`) if local DNS is slow or cached.
+fn resolve_host_to_ipv4(host: &str) -> Option<String> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.parse::<std::net::Ipv4Addr>().is_ok() {
+        return Some(trimmed.to_string());
+    }
+    if trimmed.parse::<std::net::Ipv6Addr>().is_ok() {
+        return None;
+    }
+
+    use std::net::ToSocketAddrs;
+    if let Ok(addrs) = (trimmed, 443u16).to_socket_addrs() {
+        for addr in addrs {
+            if let SocketAddr::V4(v4) = addr {
+                return Some(v4.ip().to_string());
+            }
+        }
+    }
+
+    // Fallback: Query Cloudflare DNS-over-HTTPS JSON API
+    let url = format!("https://1.1.1.1/dns-query?name={}&type=A", trimmed);
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(["--max-time", "3", "-s", "-H", "accept: application/dns-json", &url]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    if let Ok(out) = cmd.output() {
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+            if let Some(answers) = json.get("Answer").and_then(|v| v.as_array()) {
+                for ans in answers {
+                    if ans.get("type").and_then(|t| t.as_u64()) == Some(1) {
+                        if let Some(ip_str) = ans.get("data").and_then(|d| d.as_str()) {
+                            if ip_str.parse::<std::net::Ipv4Addr>().is_ok() {
+                                return Some(ip_str.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Replaces the proxy outbound `server` domain with its pre-resolved IPv4 literal while preserving
+/// original `tls.server_name` (SNI) and `transport.headers.Host`, and adds an explicit `/32` direct
+/// route bypass so `sing-box` TUN mode never enters a DNS lookup loop.
+fn pre_resolve_server_domain_in_config(
+    app_handle: &AppHandle,
+    config_json: &str,
+    fallback_server_host: &str,
+) -> String {
+    let mut root: serde_json::Value = match serde_json::from_str(config_json) {
+        Ok(v) => v,
+        Err(_) => return config_json.to_string(),
+    };
+
+    let mut target_domain = fallback_server_host.trim().to_string();
+    if let Some(outbounds) = root.get("outbounds").and_then(|v| v.as_array()) {
+        for ob in outbounds {
+            if ob.get("tag").and_then(|t| t.as_str()) == Some("proxy") {
+                if let Some(srv) = ob.get("server").and_then(|s| s.as_str()) {
+                    if !srv.trim().is_empty() {
+                        target_domain = srv.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    // If already an IPv4 or IPv6 literal, no DNS resolution needed
+    if target_domain.is_empty()
+        || target_domain.parse::<std::net::Ipv4Addr>().is_ok()
+        || target_domain.parse::<std::net::Ipv6Addr>().is_ok()
+    {
+        return config_json.to_string();
+    }
+
+    let resolved_ip = match resolve_host_to_ipv4(&target_domain) {
+        Some(ip) => ip,
+        None => return config_json.to_string(),
+    };
+
+    let _ = app_handle.emit_all(
+        "vpn-log",
+        format!("[System] Pre-resolved gateway {} -> {}", target_domain, resolved_ip),
+    );
+
+    // 1. Update proxy outbound `server` to resolved IPv4 while keeping SNI and Host header intact
+    if let Some(outbounds) = root.get_mut("outbounds").and_then(|v| v.as_array_mut()) {
+        for ob in outbounds {
+            if ob.get("tag").and_then(|t| t.as_str()) == Some("proxy") {
+                if let Some(obj) = ob.as_object_mut() {
+                    // Ensure TLS server_name preserves original domain if not already set
+                    if let Some(tls_obj) = obj.get_mut("tls").and_then(|t| t.as_object_mut()) {
+                        let sni_empty = tls_obj
+                            .get("server_name")
+                            .and_then(|s| s.as_str())
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true);
+                        if sni_empty {
+                            tls_obj.insert(
+                                "server_name".to_string(),
+                                serde_json::Value::String(target_domain.clone()),
+                            );
+                        }
+                    }
+
+                    // Ensure WS / HTTPUpgrade / HTTP transport Host header only falls back to original domain
+                    // if no custom ISP Host (e.g. Dialog/Mobitel Zoom host) was specified by the user
+                    if let Some(trans_obj) = obj.get_mut("transport").and_then(|t| t.as_object_mut()) {
+                        let t_type = trans_obj.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if t_type == "ws" {
+                            let headers = trans_obj
+                                .entry("headers")
+                                .or_insert_with(|| serde_json::json!({}));
+                            if let Some(h_obj) = headers.as_object_mut() {
+                                let has_host = h_obj
+                                    .get("Host")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| !s.trim().is_empty())
+                                    .unwrap_or(false);
+                                if !has_host {
+                                    h_obj.insert(
+                                        "Host".to_string(),
+                                        serde_json::Value::String(target_domain.clone()),
+                                    );
+                                }
+                            }
+                        } else if t_type == "httpupgrade" {
+                            let has_host = trans_obj
+                                .get("host")
+                                .and_then(|v| v.as_str())
+                                .map(|s| !s.trim().is_empty())
+                                .unwrap_or(false);
+                            if !has_host {
+                                trans_obj.insert(
+                                    "host".to_string(),
+                                    serde_json::Value::String(target_domain.clone()),
+                                );
+                            }
+                        }
+                    }
+
+                    obj.insert(
+                        "server".to_string(),
+                        serde_json::Value::String(resolved_ip.clone()),
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Insert direct `/32` route rule for the resolved server IPv4 so physical egress bypasses TUN
+    if let Some(rules) = root
+        .pointer_mut("/route/rules")
+        .and_then(|v| v.as_array_mut())
+    {
+        rules.insert(
+            0,
+            serde_json::json!({
+                "ip_cidr": [format!("{}/32", resolved_ip)],
+                "action": "route",
+                "outbound": "direct"
+            }),
+        );
+    }
+
+    serde_json::to_string_pretty(&root).unwrap_or_else(|_| config_json.to_string())
 }

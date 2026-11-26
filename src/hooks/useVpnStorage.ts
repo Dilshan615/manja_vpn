@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { VpnProfile, AppSettings, DataSessionRecord } from '../types/vpn';
 
 const DEFAULT_SETTINGS: AppSettings = {
-  preset: 'all_mode',
+  preset: 'normal_mode',
   mode: 'tun',
   socksPort: 2080,
   httpPort: 2081,
@@ -15,6 +15,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   dnsProvider: 'cloudflare',
   customDns: '',
   autoConnectOnLaunch: false,
+  launchOnStartup: false,
+  minimizeToTrayOnClose: true,
+  systemProxyMode: true,
+  blockAdsAndTrackers: true,
+  localSocksPort: 10808,
+  localHttpPort: 10809,
+  allowLanConnections: false,
 };
 
 const DEFAULT_PROFILES: VpnProfile[] = [];
@@ -48,22 +55,22 @@ export function useVpnStorage() {
       if (saved) {
         const parsed = JSON.parse(saved);
         const validPresets: AppSettings['preset'][] = [
-          'all_mode',
-          'ai_unlock',
-          'full_tun',
-          'downloading',
+          'normal_mode',
+          'warp_mode',
         ];
-        let resolvedPreset: NonNullable<AppSettings['preset']> = validPresets.includes(parsed.preset)
+        const resolvedPreset: NonNullable<AppSettings['preset']> = validPresets.includes(parsed.preset)
           ? parsed.preset
-          : parsed.enableWarp
-          ? 'ai_unlock'
-          : parsed.strictRoute
-          ? 'full_tun'
-          : 'all_mode';
+          : parsed.preset === 'ai_unlock' || parsed.enableWarp
+          ? 'warp_mode'
+          : 'normal_mode';
 
-        const resolvedMode = resolvedPreset === 'ai_unlock' ? 'system_proxy' : 'tun';
-        const resolvedStrict = resolvedPreset === 'full_tun';
-        const resolvedWarp = resolvedPreset === 'ai_unlock';
+        const resolvedMode = 'tun';
+        const resolvedStrict = false;
+        const resolvedWarp = resolvedPreset === 'warp_mode';
+
+        const validDns = ['cloudflare', 'google', 'quad9', 'custom'].includes(parsed.dnsProvider)
+          ? parsed.dnsProvider
+          : 'cloudflare';
 
         return {
           ...DEFAULT_SETTINGS,
@@ -74,8 +81,8 @@ export function useVpnStorage() {
           enableWarp: resolvedWarp,
           socksPort: 2080,
           clashApiPort: 9090,
-          bypassLan: true,
-          dnsProvider: 'cloudflare',
+          bypassLan: parsed.bypassLan !== undefined ? Boolean(parsed.bypassLan) : true,
+          dnsProvider: validDns,
         };
       }
       return DEFAULT_SETTINGS;
@@ -169,6 +176,15 @@ export function useVpnStorage() {
     setSettings((prev) => ({ ...prev, ...partial }));
   };
 
+  const resetSettings = () => {
+    setSettings(DEFAULT_SETTINGS);
+    try {
+      localStorage.setItem('manja_vpn_settings', JSON.stringify(DEFAULT_SETTINGS));
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
   return {
     profiles,
     activeProfileId,
@@ -178,6 +194,7 @@ export function useVpnStorage() {
     updateProfileLatency,
     settings,
     updateSettings,
+    resetSettings,
     history,
     addSessionRecord,
     clearHistory,
