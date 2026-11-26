@@ -242,18 +242,18 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     // Server Egress Bypass: Prevent physical VPS connection from looping through TUN/proxy
     ...(profile.server
       ? [
-          isIpLiteral(profile.server)
-            ? {
-                ip_cidr: [profile.server.includes(':') ? `${profile.server}/128` : `${profile.server}/32`],
-                action: 'route',
-                outbound: 'direct',
-              }
-            : {
-                domain: [profile.server],
-                action: 'route',
-                outbound: 'direct',
-              },
-        ]
+        isIpLiteral(profile.server)
+          ? {
+            ip_cidr: [profile.server.includes(':') ? `${profile.server}/128` : `${profile.server}/32`],
+            action: 'route',
+            outbound: 'direct',
+          }
+          : {
+            domain: [profile.server],
+            action: 'route',
+            outbound: 'direct',
+          },
+      ]
       : []),
     // Loopback & Localhost Bypass: Prevents Antigravity IDE local IPC & language servers from proxy looping
     {
