@@ -991,6 +991,8 @@ fn resolve_execution_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String
     Err("Could not locate sing-box executable in install or dev directories.".into())
 }
 
+const EMBEDDED_WINTUN_DLL: &[u8] = include_bytes!("../bin/wintun.dll");
+
 fn resolve_wintun_dll(app: &AppHandle, work_dir: &Path) -> Option<PathBuf> {
     // 1. In working directory
     let direct = work_dir.join("wintun.dll");
@@ -1009,10 +1011,19 @@ fn resolve_wintun_dll(app: &AppHandle, work_dir: &Path) -> Option<PathBuf> {
             if cand_bin.exists() {
                 return Some(cand_bin);
             }
+            // Tauri NSIS bundle extraction paths
+            let up_cand = parent.join("_up_").join("bin").join("wintun.dll");
+            if up_cand.exists() {
+                return Some(up_cand);
+            }
+            let res_cand = parent.join("resources").join("bin").join("wintun.dll");
+            if res_cand.exists() {
+                return Some(res_cand);
+            }
         }
     }
 
-    // 3. In project root bin
+    // 3. In project root bin and dev paths
     let root_wintun = PathBuf::from("bin/wintun.dll");
     if root_wintun.exists() {
         return Some(root_wintun);
@@ -1032,6 +1043,43 @@ fn resolve_wintun_dll(app: &AppHandle, work_dir: &Path) -> Option<PathBuf> {
     if let Some(res) = app.path_resolver().resolve_resource("bin/wintun.dll") {
         if res.exists() {
             return Some(res);
+        }
+    }
+    if let Some(res) = app.path_resolver().resolve_resource("../bin/wintun.dll") {
+        if res.exists() {
+            return Some(res);
+        }
+    }
+    if let Some(res) = app.path_resolver().resolve_resource("wintun.dll") {
+        if res.exists() {
+            return Some(res);
+        }
+    }
+
+    // 5. Embedded Self-Extraction Fallback:
+    // If not found anywhere on disk, extract embedded wintun driver to work_dir or app dir
+    let extraction_targets = [
+        work_dir.join("wintun.dll"),
+        if let Ok(curr) = std::env::current_exe() {
+            curr.parent().map(|p| p.join("wintun.dll")).unwrap_or_else(|| PathBuf::from("wintun.dll"))
+        } else {
+            PathBuf::from("wintun.dll")
+        },
+        if let Ok(curr) = std::env::current_exe() {
+            curr.parent().map(|p| p.join("bin").join("wintun.dll")).unwrap_or_else(|| PathBuf::from("bin/wintun.dll"))
+        } else {
+            PathBuf::from("bin/wintun.dll")
+        },
+        std::env::temp_dir().join("manja_vpn").join("wintun.dll"),
+    ];
+
+    for target in &extraction_targets {
+        if let Some(p) = target.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        if let Ok(()) = fs::write(target, EMBEDDED_WINTUN_DLL) {
+            let _ = app.emit_all("vpn-log", "[System] Deployed embedded Wintun kernel driver.");
+            return Some(target.clone());
         }
     }
 
