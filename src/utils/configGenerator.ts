@@ -191,10 +191,11 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     };
   }
 
-  // 3. Inbounds: TUN (Full PC & Games via Wintun) + Mixed HTTP/SOCKS5
+  // 3. Inbounds: Pure Direct TUN (Full PC & Games) OR Mixed HTTP/SOCKS5 (Everyday & AI modes)
   const inbounds: any[] = [];
 
   if (settings.mode === 'tun') {
+    // Pure Direct TUN: Local proxy disabled completely. Direct Wintun adapter capturing all system packets.
     inbounds.push({
       type: 'tun',
       tag: 'tun-in',
@@ -205,18 +206,17 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       strict_route: true,
       stack: 'system',
       endpoint_independent_nat: true,
-      sniff: true,
+    });
+  } else {
+    inbounds.push({
+      type: 'mixed',
+      tag: 'mixed-in',
+      listen: '127.0.0.1',
+      listen_port: socksPort,
+      set_system_proxy: settings.mode === 'system_proxy',
+      tcp_fast_open: true,
     });
   }
-
-  inbounds.push({
-    type: 'mixed',
-    tag: 'mixed-in',
-    listen: '127.0.0.1',
-    listen_port: socksPort,
-    set_system_proxy: settings.mode === 'system_proxy',
-    tcp_fast_open: true,
-  });
 
   // 4. Routing rules: Loopback bypass + Dual-Stack Cloudflare WARP IPv6 ensures
   // Antigravity IDE and Google AI services route seamlessly to Singapore edge nodes.
@@ -306,13 +306,16 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     'cursor.com',
   ];
 
-  const warpDomains = settings.enableWarp
+  // Pure Direct routing for Gaming TUN mode and Everyday Browsing (No WARP detour)
+  const isWarpActive = settings.enableWarp && settings.mode !== 'tun';
+
+  const warpDomains = isWarpActive
     ? [...googleAndGeminiDomains, ...extraAiDomains]
     : [];
 
   const endpoints: any[] = [];
 
-  if (settings.enableWarp && warpDomains.length > 0) {
+  if (isWarpActive && warpDomains.length > 0) {
     endpoints.push({
       type: 'wireguard',
       tag: 'warp-ep',

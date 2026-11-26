@@ -88,15 +88,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     }
 
     if (preset === 'full_tun') {
-      // Save full_tun preset first so if elevated relaunch occurs it boots right into Full PC mode
+      // Full PC & Games Mode: Pure Direct TUN with lowest latency (No local proxy, No WARP detour)
       onUpdateSettings(
         {
           preset: 'full_tun',
           mode: 'tun',
-          enableWarp: true,
+          enableWarp: false,
           dnsProvider: 'cloudflare',
           bypassLan: true,
-          strictRoute: false,
+          strictRoute: true,
           socksPort: 2080,
           clashApiPort: 9090,
         },

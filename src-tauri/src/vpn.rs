@@ -112,6 +112,12 @@ impl VpnManager {
         *self.active_server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server_info.clone());
         self.set_state(&app_handle, VpnState::Connecting);
 
+        #[cfg(windows)]
+        if server_info.mode == "tun" {
+            // For Pure Direct TUN Mode, completely reset and disable Windows System Proxy
+            set_windows_system_proxy(false, "");
+        }
+
         let _ = app_handle.emit_all("vpn-log", "[System] Connecting...");
 
         // 1. Locate sing-box binary
@@ -420,16 +426,19 @@ impl VpnManager {
                 #[cfg(windows)]
                 if mode_clone == "system_proxy" {
                     set_windows_system_proxy(true, "127.0.0.1:2080");
-                }
-
-                match check_proxy_connectivity("127.0.0.1:2080") {
-                    Ok((exit_ip, _rtt_ms)) => {
-                        let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
-                        let _ = app_handle_monitor.emit_all("vpn-verified-ip", exit_ip);
+                    match check_proxy_connectivity("127.0.0.1:2080") {
+                        Ok((exit_ip, _rtt_ms)) => {
+                            let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
+                            let _ = app_handle_monitor.emit_all("vpn-verified-ip", exit_ip);
+                        }
+                        Err(_) => {
+                            let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
+                        }
                     }
-                    Err(_) => {
-                        let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
-                    }
+                } else {
+                    // For Full PC & Games (Pure Direct TUN Mode), ensure Windows System Proxy remains disabled
+                    set_windows_system_proxy(false, "");
+                    let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully (Full PC & Games TUN Mode).");
                 }
 
                 let transitioned = {
