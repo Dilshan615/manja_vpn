@@ -41,7 +41,6 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       type: 'udp',
       server: localServer,
       server_port: 53,
-      detour: 'direct',
     },
   ];
 

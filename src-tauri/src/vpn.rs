@@ -245,7 +245,8 @@ impl VpnManager {
             }
         }
 
-        // 5. Spawn sing-box with automatic UAC elevation if in TUN mode without admin rights
+        // 5. Spawn sing-box: if already elevated (or non-TUN mode), start directly without UAC prompt;
+        // if in TUN mode without admin privileges, elevate sing-box.exe cleanly via UAC ShellExecute (Verb RunAs).
         #[cfg(windows)]
         let need_uac_elevation = effective_mode == "tun" && !is_process_elevated();
 
@@ -254,6 +255,20 @@ impl VpnManager {
 
         #[cfg(windows)]
         if need_uac_elevation {
+            // Configure sing-box native log file output when running elevated via ShellExecute,
+            // because PowerShell -Verb RunAs (UseShellExecute) cannot combine with -RedirectStandardError.
+            if let Ok(mut parsed_cfg) = serde_json::from_str::<serde_json::Value>(&final_config_json) {
+                if let Some(log_obj) = parsed_cfg.get_mut("log").and_then(|v| v.as_object_mut()) {
+                    log_obj.insert(
+                        "output".to_string(),
+                        serde_json::Value::String(elevated_err_log.to_string_lossy().to_string()),
+                    );
+                }
+                if let Ok(updated_cfg) = serde_json::to_string_pretty(&parsed_cfg) {
+                    let _ = fs::write(&config_path, &updated_cfg);
+                }
+            }
+
             let _ = app_handle.emit_all(
                 "vpn-log",
                 "[System] Requesting Administrator elevation for TUN adapter...",
@@ -261,10 +276,9 @@ impl VpnManager {
             let ps_exe = sing_box_exe.to_string_lossy().replace('\'', "''");
             let ps_cfg = config_path.to_string_lossy().replace('\'', "''");
             let ps_wd = work_dir.to_string_lossy().replace('\'', "''");
-            let ps_err = elevated_err_log.to_string_lossy().replace('\'', "''");
             let ps_script = format!(
-                "$p = Start-Process -FilePath '{}' -ArgumentList '--disable-color','run','-c','\"{}\"' -WorkingDirectory '{}' -RedirectStandardError '{}' -WindowStyle Hidden -Verb RunAs -PassThru; if ($p) {{ $p.Id }}",
-                ps_exe, ps_cfg, ps_wd, ps_err
+                "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath '{}' -ArgumentList '--disable-color run -c \"{}\"' -WorkingDirectory '{}' -WindowStyle Hidden -Verb RunAs -PassThru; if ($p) {{ Write-Output $p.Id }}",
+                ps_exe, ps_cfg, ps_wd
             );
 
             let mut elevate_cmd = Command::new("powershell.exe");
@@ -274,11 +288,19 @@ impl VpnManager {
             match elevate_cmd.output() {
                 Ok(out) => {
                     let out_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if let Ok(pid) = out_str.parse::<u32>() {
+                    let stderr_str = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    if let Ok(pid) = out_str.lines().last().unwrap_or("").trim().parse::<u32>() {
                         self.process_id.store(pid, Ordering::SeqCst);
                     } else {
-                        let err_msg = "Administrator elevation was cancelled or declined by user.".to_string();
-                        let _ = app_handle.emit_all("vpn-log", "[System Error] Administrator elevation cancelled.");
+                        let is_user_cancel = stderr_str.to_lowercase().contains("canceled by the user")
+                            || stderr_str.to_lowercase().contains("cancelled by the user")
+                            || stderr_str.contains("1223");
+                        let err_msg = if is_user_cancel || stderr_str.is_empty() {
+                            "Administrator elevation was cancelled or declined by user.".to_string()
+                        } else {
+                            format!("Administrator elevation error: {}", stderr_str.lines().next().unwrap_or(&stderr_str))
+                        };
+                        let _ = app_handle.emit_all("vpn-log", format!("[System Error] {}", err_msg));
                         let _ = app_handle.emit_all("vpn-error", &err_msg);
                         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
                         self.set_state(&app_handle, VpnState::Error);
