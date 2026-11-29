@@ -97,7 +97,9 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
         >
           <div className="flex items-center space-x-2 truncate">
             <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
-            <span className="truncate">Could not connect to server. Please check your server or try again.</span>
+            <span className="truncate">
+              {status?.error_message || 'Could not connect to server. Please check your server or try again.'}
+            </span>
           </div>
           <span className="text-[10px] font-mono text-rose-400 uppercase tracking-wider flex-shrink-0 ml-2">
             LOGS

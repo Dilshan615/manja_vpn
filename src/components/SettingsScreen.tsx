@@ -29,7 +29,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onClearHistory,
   isLocked,
 }) => {
-  const [showAdvancedPorts, setShowAdvancedPorts] = useState<boolean>(false);
+  const [showAdvancedPorts, setShowAdvancedPorts] = useState<boolean>(true);
   const [lockNotice, setLockNotice] = useState<boolean>(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
@@ -57,7 +57,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     }
     const parsed = parseInt(raw, 10);
     if (!isNaN(parsed) && parsed >= 1024 && parsed <= 65535) {
-      onUpdateSettings({ [key]: parsed });
+      if (key === 'localSocksPort') {
+        onUpdateSettings({ localSocksPort: parsed, socksPort: parsed });
+      } else {
+        onUpdateSettings({ localHttpPort: parsed, httpPort: parsed });
+      }
     }
   };
 

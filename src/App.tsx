@@ -14,8 +14,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { useVpnStorage } from './hooks/useVpnStorage';
 import { parseShareLink } from './utils/linkParser';
 import { generateSingBoxConfig } from './utils/configGenerator';
-import { VpnStatus, TrafficDataPoint, DataSessionRecord } from './types/vpn';
-import { Wifi, Cpu, ShieldCheck, Lock } from 'lucide-react';
+import { VpnStatus, TrafficDataPoint, DataSessionRecord, DynamicNetworkEnv, VpnProfile } from './types/vpn';
+import { Wifi, Cpu, ShieldCheck, Lock, Loader2, XCircle } from 'lucide-react';
 
 export const App: React.FC = () => {
   const {
@@ -31,6 +31,8 @@ export const App: React.FC = () => {
     history,
     addSessionRecord,
     clearHistory,
+    clearEphemeralSession,
+    lockProfileInPlace,
   } = useVpnStorage();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -51,6 +53,9 @@ export const App: React.FC = () => {
   const [trafficHistory, setTrafficHistory] = useState<TrafficDataPoint[]>([]);
   const [publicIp, setPublicIp] = useState<string>('Checking...');
   const [isIpMasked, setIsIpMasked] = useState<boolean>(true);
+  const [loadingOverlayMsg, setLoadingOverlayMsg] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const connectionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Session data accumulation refs
   const sessionStartTimeRef = useRef<number | null>(null);
@@ -125,6 +130,25 @@ export const App: React.FC = () => {
     let isCancelled = false;
     fetchPublicIp();
 
+    // Dynamic zero-config hardware & port initialization on startup
+    invoke<DynamicNetworkEnv>('get_dynamic_network_env')
+      .then((env) => {
+        if (isCancelled || !env) return;
+        updateSettings({
+          socksPort: env.socks_port,
+          httpPort: env.http_port,
+          clashApiPort: env.clash_api_port,
+          localSocksPort: env.socks_port,
+          localHttpPort: env.http_port,
+        });
+        appendLog(
+          `[System] Dynamic network initialized (Interface: ${env.local_interface_ip}, SOCKS: ${env.socks_port}, HTTP: ${env.http_port}, API: ${env.clash_api_port}).`
+        );
+      })
+      .catch(() => {
+        // Fallback outside Tauri
+      });
+
     let unlistenState: (() => void) | null = null;
     let unlistenError: (() => void) | null = null;
     let unlistenLog: (() => void) | null = null;
@@ -139,6 +163,14 @@ export const App: React.FC = () => {
 
       setStatus(event.payload);
 
+      if (nextState === 'Connected' || nextState === 'Disconnected' || nextState === 'Error') {
+        if (connectionTimeoutRef.current) {
+          clearTimeout(connectionTimeoutRef.current);
+          connectionTimeoutRef.current = null;
+        }
+        setLoadingOverlayMsg(null);
+      }
+
       // Session start
       if (nextState === 'Connected' && prevState !== 'Connected') {
         sessionStartTimeRef.current = Date.now();
@@ -147,7 +179,7 @@ export const App: React.FC = () => {
         setTimeout(fetchPublicIp, 1200);
       }
 
-      // Session ended
+      // Session ended -> Save session bandwidth record and reset live buffers
       if (prevState === 'Connected' && nextState !== 'Connected') {
         const ctx = sessionContextRef.current;
         const startTime = sessionStartTimeRef.current || Date.now() - 5000;
@@ -166,6 +198,11 @@ export const App: React.FC = () => {
         };
         ctx.addSessionRecord(sessionRecord);
         sessionStartTimeRef.current = null;
+        accumulatedDownRef.current = 0;
+        accumulatedUpRef.current = 0;
+        setTrafficHistory([]);
+        setUploadSpeed(0);
+        setDownloadSpeed(0);
       }
     })
       .then((unsub) => {
@@ -181,6 +218,11 @@ export const App: React.FC = () => {
 
     listen<string>('vpn-error', (event) => {
       if (isCancelled || !event.payload) return;
+      if (connectionTimeoutRef.current) {
+        clearTimeout(connectionTimeoutRef.current);
+        connectionTimeoutRef.current = null;
+      }
+      setLoadingOverlayMsg(null);
       setStatus((prev) => ({
         ...prev,
         state: 'Error',
@@ -253,8 +295,12 @@ export const App: React.FC = () => {
       console.error('[Window Unhandled Rejection]:', e.reason);
       appendLog(`[SYSTEM PROMISE REJECTION] ${String(e.reason)}`);
     };
+    const onBeforeUnload = () => {
+      clearEphemeralSession();
+    };
     window.addEventListener('error', onUnhandledError);
     window.addEventListener('unhandledrejection', onUnhandledRejection);
+    window.addEventListener('beforeunload', onBeforeUnload);
 
     const ipInterval = setInterval(() => {
       if (statusRef.current.state === 'Connected') {
@@ -266,6 +312,7 @@ export const App: React.FC = () => {
       isCancelled = true;
       window.removeEventListener('error', onUnhandledError);
       window.removeEventListener('unhandledrejection', onUnhandledRejection);
+      window.removeEventListener('beforeunload', onBeforeUnload);
       if (unlistenTrayToggle) unlistenTrayToggle();
       if (unlistenState) unlistenState();
       if (unlistenError) unlistenError();
@@ -295,7 +342,7 @@ export const App: React.FC = () => {
     let fallbackInterval: any = null;
 
     if (status.state === 'Connected') {
-      const port = settings.clashApiPort || 9090;
+      const port = status.clash_api_port || settings.clashApiPort || 9090;
       try {
         ws = new WebSocket(`ws://127.0.0.1:${port}/traffic`);
         ws.onmessage = (event) => {
@@ -360,30 +407,110 @@ export const App: React.FC = () => {
       if (ws) ws.close();
       if (fallbackInterval) clearInterval(fallbackInterval);
     };
-  }, [status.state, settings.clashApiPort]);
+  }, [status.state, status.clash_api_port, settings.clashApiPort]);
+
+  const abortActiveOperation = useCallback(async (reason?: string) => {
+    if (connectionTimeoutRef.current) {
+      clearTimeout(connectionTimeoutRef.current);
+      connectionTimeoutRef.current = null;
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoadingOverlayMsg(null);
+    try {
+      await invoke('stop_vpn');
+    } catch {
+      // Ignore stop error on abort
+    }
+    if (reason) {
+      appendLog(`[System] ${reason}`);
+      setStatus((prev) => ({
+        ...prev,
+        state: 'Error',
+        error_message: reason,
+      }));
+    } else {
+      setStatus((prev) => ({
+        ...prev,
+        state: 'Disconnected',
+        error_message: null,
+      }));
+    }
+  }, [appendLog]);
 
   const startWithSettings = async (targetProfile: any, targetSettings: typeof settings) => {
+    if (connectionTimeoutRef.current) {
+      clearTimeout(connectionTimeoutRef.current);
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setLoadingOverlayMsg('Optimizing Tunnel...');
     setStatus((prev) => ({ ...prev, state: 'Connecting', error_message: null }));
-    appendLog(
-      `[System] Connecting to ${targetProfile.name}...`
-    );
+    appendLog(`[System] Connecting to ${targetProfile.name}...`);
+
+    // Strict 10-second AbortController watchdog
+    connectionTimeoutRef.current = setTimeout(() => {
+      if (statusRef.current.state === 'Connecting' && !controller.signal.aborted) {
+        abortActiveOperation('Connection timed out after 10 seconds. Please check your server or try again.');
+      }
+    }, 10000);
 
     try {
-      const generatedConfig = generateSingBoxConfig(targetProfile, targetSettings);
+      let dynamicSettings = { ...targetSettings };
+      try {
+        const env = await invoke<DynamicNetworkEnv>('get_dynamic_network_env');
+        if (controller.signal.aborted) return;
+        if (env) {
+          dynamicSettings = {
+            ...dynamicSettings,
+            socksPort: env.socks_port,
+            httpPort: env.http_port,
+            clashApiPort: env.clash_api_port,
+            localSocksPort: env.socks_port,
+            localHttpPort: env.http_port,
+          };
+          updateSettings({
+            socksPort: env.socks_port,
+            httpPort: env.http_port,
+            clashApiPort: env.clash_api_port,
+            localSocksPort: env.socks_port,
+            localHttpPort: env.http_port,
+          });
+        }
+      } catch {
+        // Fallback if invoke unavailable
+      }
+
+      if (controller.signal.aborted) return;
+
+      const generatedConfig = generateSingBoxConfig(targetProfile, dynamicSettings);
       const configJson = JSON.stringify(generatedConfig, null, 2);
 
       const serverInfo = {
         id: targetProfile.id,
         name: targetProfile.name,
-        server: targetProfile.server,
-        port: targetProfile.port,
+        server: targetProfile.isLockedCode ? 'LOCKED_NODE' : targetProfile.server,
+        port: targetProfile.port || 443,
         protocol: targetProfile.protocol,
-        mode: targetSettings.mode,
-        kill_switch: targetSettings.killSwitch,
+        mode: dynamicSettings.mode,
+        kill_switch: dynamicSettings.killSwitch,
+        encrypted_code: targetProfile.encryptedCode || null,
       };
 
       await invoke('start_vpn', { configJson, serverInfo });
     } catch (err: any) {
+      if (controller.signal.aborted) return;
+      if (connectionTimeoutRef.current) {
+        clearTimeout(connectionTimeoutRef.current);
+        connectionTimeoutRef.current = null;
+      }
+      setLoadingOverlayMsg(null);
       const errorStr = String(err);
       appendLog(`[UI ERROR] Failed to start VPN: ${errorStr}`);
       setStatus((prev) => ({
@@ -394,7 +521,8 @@ export const App: React.FC = () => {
     }
   };
 
-  const isConfigLocked = status.state === 'Connected' || status.state === 'Connecting';
+  const isConfigLocked =
+    status.state === 'Connected' || status.state === 'Connecting' || Boolean(loadingOverlayMsg);
 
   const handleSmartSettingsChange = async (
     partial: Partial<typeof settings>,
@@ -404,9 +532,13 @@ export const App: React.FC = () => {
       appendLog('[UI LOCKED] Disconnect VPN to modify settings or servers.');
       return;
     }
+    setLoadingOverlayMsg('Syncing Configuration...');
     updateSettings(partial);
     const merged = { ...settings, ...partial };
     appendLog(`[UI] Switched connection mode to: ${(merged.preset || merged.mode).toUpperCase()}`);
+    setTimeout(() => {
+      setLoadingOverlayMsg((prev) => (prev === 'Syncing Configuration...' ? null : prev));
+    }, 350);
   };
 
   // Connect / Disconnect Handler
@@ -414,13 +546,27 @@ export const App: React.FC = () => {
     appendLog(`[UI] Connect button clicked (current state: ${status.state})...`);
 
     if (status.state === 'Connected' || status.state === 'Connecting') {
+      if (connectionTimeoutRef.current) {
+        clearTimeout(connectionTimeoutRef.current);
+        connectionTimeoutRef.current = null;
+      }
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      setLoadingOverlayMsg('Disconnecting & Clearing Ephemeral Config...');
       try {
         appendLog('[UI] Requesting stop_vpn from Rust backend...');
         await invoke('stop_vpn');
-        appendLog('[UI] stop_vpn completed successfully.');
+        setTrafficHistory([]);
+        setUploadSpeed(0);
+        setDownloadSpeed(0);
+        appendLog('[System] Disconnected and temporary runtime config wiped clean.');
       } catch (err: any) {
         appendLog(`[UI ERROR] Failed to stop VPN: ${String(err)}`);
         console.error('Stop error:', err);
+      } finally {
+        setLoadingOverlayMsg(null);
       }
       return;
     }
@@ -435,12 +581,14 @@ export const App: React.FC = () => {
     await startWithSettings(activeProfile, settings);
   };
 
-  // Ping Server Helper
+  // Ping Server Helper (Supports both standard profiles and irreversible Locked Codes via in-memory Rust probe)
   const handlePingProfile = async (profile: any) => {
     try {
+      const targetAddr =
+        profile.isLockedCode && profile.encryptedCode ? profile.encryptedCode : profile.server;
       const latency = await invoke<number>('ping_server', {
-        address: profile.server,
-        port: profile.port,
+        address: targetAddr,
+        port: profile.port || 443,
       });
       updateProfileLatency(profile.id, latency);
       return latency;
@@ -460,26 +608,82 @@ export const App: React.FC = () => {
 
   handleConnectToggleRef.current = handleConnectToggle;
 
-  // Import from clipboard
+  // Import from clipboard (Supports both standard VLESS/VMess/Trojan/SS links and One-Way Encrypted Locked Codes)
   const handleImportClipboard = async () => {
     if (isConfigLocked) {
       appendLog('[UI LOCKED] Disconnect VPN to modify settings or servers.');
       return;
     }
+    setLoadingOverlayMsg('Validating Server Code...');
     try {
-      const text = await navigator.clipboard.readText();
-      const parsed = parseShareLink(text);
+      const rawText = (await navigator.clipboard.readText()).trim();
+      if (!rawText) {
+        alert('Clipboard is empty. Please copy a valid server link or locked code.');
+        return;
+      }
+
+      if (
+        rawText.startsWith('manja://') ||
+        rawText.startsWith('manjavpn://') ||
+        rawText.startsWith('MVPN1-')
+      ) {
+        try {
+          const meta = await invoke<{
+            is_locked: boolean;
+            name: string;
+            protocol: string;
+            security: string;
+            network: string;
+            encrypted_code: string;
+          }>('inspect_locked_link', { inputLink: rawText });
+
+          if (meta && meta.is_locked) {
+            const lockedProfile: VpnProfile = {
+              id: 'prof_' + Math.random().toString(36).substring(2, 9),
+              name: meta.name || 'Locked Gateway',
+              protocol: (meta.protocol || 'vless') as any,
+              server: 'LOCKED_NODE',
+              port: 443,
+              security: meta.security || 'reality',
+              network: meta.network || 'tcp',
+              isLockedCode: true,
+              encryptedCode: meta.encrypted_code,
+              createdAt: Date.now(),
+            };
+            addProfile(lockedProfile);
+            handlePingProfile(lockedProfile);
+            setActiveTab('servers');
+            appendLog(
+              `[UI] Successfully imported Protected Locked Code: "${lockedProfile.name}" (${lockedProfile.protocol.toUpperCase()})`
+            );
+            return;
+          }
+        } catch (lockErr: any) {
+          alert('Locked Code Error: ' + String(lockErr));
+          return;
+        }
+      }
+
+      const parsed = parseShareLink(rawText);
       if (parsed) {
         addProfile(parsed);
         handlePingProfile(parsed);
         setActiveTab('servers');
-        appendLog(`[UI] Successfully imported profile: "${parsed.name}" (${parsed.protocol.toUpperCase()})`);
+        appendLog(
+          `[UI] Successfully imported profile: "${parsed.name}" (${parsed.protocol.toUpperCase()})`
+        );
       } else {
-        alert('Invalid share link format. Supported: vless://, vmess://, trojan://, ss://, sing-box JSON');
+        alert(
+          'Invalid share link format. Supported: manja:// (Locked Code), vless://, vmess://, trojan://, ss://, or JSON configuration'
+        );
       }
     } catch (e: any) {
       appendLog(`[UI ERROR] Failed to read clipboard: ${String(e)}`);
       alert('Failed to read clipboard: ' + e);
+    } finally {
+      setTimeout(() => {
+        setLoadingOverlayMsg(null);
+      }, 250);
     }
   };
 
@@ -490,13 +694,50 @@ export const App: React.FC = () => {
         status={status}
         mode={
           settings?.preset === 'warp_mode' || settings?.enableWarp
-            ? 'WARP AI MODE'
+            ? 'AI & WORK MODE (WARP)'
             : 'NORMAL MODE'
         }
+        onBeforeClose={() => {
+          clearEphemeralSession();
+        }}
       />
 
+      {/* Full-Screen Blocking Modal Loading Overlay */}
+      {loadingOverlayMsg && (
+        <div className="fixed inset-0 top-11 z-50 flex flex-col items-center justify-center bg-black/75 backdrop-blur-sm select-none">
+          <div className="p-6 rounded-2xl bg-[#0B0F19] border border-cyan-500/40 shadow-[0_0_35px_rgba(0,240,255,0.2)] flex flex-col items-center space-y-3.5 max-w-xs w-full mx-4">
+            <div className="relative flex items-center justify-center">
+              <div className="w-12 h-12 rounded-full border-2 border-cyan-500/20 animate-ping absolute" />
+              <Loader2 className="w-9 h-9 text-cyan-400 animate-spin" />
+            </div>
+            <div className="text-center space-y-1">
+              <div className="text-sm font-bold tracking-wide text-slate-100">
+                {loadingOverlayMsg}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Please wait while Manja VPN configures your secure connection.
+              </div>
+            </div>
+            {status.state === 'Connecting' && (
+              <button
+                type="button"
+                onClick={() => abortActiveOperation('Connection cancelled by user.')}
+                className="mt-1 flex items-center space-x-1.5 px-3.5 py-1.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-rose-300 text-xs font-mono transition-all"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Layout: Collapsible Sidebar + Dynamic View Area */}
-      <div className="flex flex-1 mt-11 h-[calc(100vh-2.75rem)] overflow-hidden">
+      <div
+        className={`flex flex-1 mt-11 h-[calc(100vh-2.75rem)] overflow-hidden ${
+          loadingOverlayMsg ? 'pointer-events-none select-none' : ''
+        }`}
+      >
         {/* Modern Collapsible Left Sidebar */}
         <Sidebar
           activeTab={activeTab}
@@ -622,6 +863,10 @@ export const App: React.FC = () => {
                   removeProfile(id);
                 }}
                 onPingAll={handlePingAll}
+                onLockProfile={(id, encryptedCode) => {
+                  lockProfileInPlace(id, encryptedCode);
+                  appendLog('[UI] Profile permanently locked with One-Way Encryption.');
+                }}
               />
             )}
 

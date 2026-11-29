@@ -4,8 +4,8 @@ import { VpnProfile, AppSettings, DataSessionRecord } from '../types/vpn';
 const DEFAULT_SETTINGS: AppSettings = {
   preset: 'normal_mode',
   mode: 'tun',
-  socksPort: 2080,
-  httpPort: 2081,
+  socksPort: 10808,
+  httpPort: 10809,
   clashApiPort: 9090,
   bypassLan: true,
   strictRoute: false,
@@ -56,45 +56,16 @@ export function useVpnStorage() {
     }
   });
 
-  const [settings, setSettings] = useState<AppSettings>(() => {
+  const [history, setHistory] = useState<DataSessionRecord[]>(() => {
     try {
-      const saved = localStorage.getItem('manja_vpn_settings');
+      const saved = localStorage.getItem('manja_vpn_history');
       if (saved) {
         const parsed = JSON.parse(saved);
-        const validPresets: AppSettings['preset'][] = [
-          'normal_mode',
-          'warp_mode',
-        ];
-        const resolvedPreset: NonNullable<AppSettings['preset']> = validPresets.includes(parsed.preset)
-          ? parsed.preset
-          : parsed.preset === 'ai_unlock' || parsed.enableWarp
-          ? 'warp_mode'
-          : 'normal_mode';
-
-        const resolvedMode = 'tun';
-        const resolvedStrict = false;
-        const resolvedWarp = resolvedPreset === 'warp_mode';
-
-        const validDns = ['cloudflare', 'google', 'quad9', 'custom'].includes(parsed.dnsProvider)
-          ? parsed.dnsProvider
-          : 'cloudflare';
-
-        return {
-          ...DEFAULT_SETTINGS,
-          ...parsed,
-          preset: resolvedPreset,
-          mode: resolvedMode,
-          strictRoute: resolvedStrict,
-          enableWarp: resolvedWarp,
-          socksPort: 2080,
-          clashApiPort: 9090,
-          bypassLan: parsed.bypassLan !== undefined ? Boolean(parsed.bypassLan) : true,
-          dnsProvider: validDns,
-        };
+        if (Array.isArray(parsed)) return parsed;
       }
-      return DEFAULT_SETTINGS;
+      return [];
     } catch {
-      return DEFAULT_SETTINGS;
+      return [];
     }
   });
 
@@ -120,32 +91,77 @@ export function useVpnStorage() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('manja_vpn_settings', JSON.stringify(settings));
-    } catch (e) {
-      console.error(e);
-    }
-  }, [settings]);
-
-  const [history, setHistory] = useState<DataSessionRecord[]>(() => {
-    try {
-      const saved = localStorage.getItem('manja_vpn_history');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-      return [];
-    } catch {
-      return [];
-    }
-  });
-
-  useEffect(() => {
-    try {
       localStorage.setItem('manja_vpn_history', JSON.stringify(history));
     } catch (e) {
       console.error(e);
     }
   }, [history]);
+
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    try {
+      const saved = localStorage.getItem('manja_vpn_settings');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const validPresets: AppSettings['preset'][] = [
+          'normal_mode',
+          'warp_mode',
+        ];
+        const resolvedPreset: NonNullable<AppSettings['preset']> = validPresets.includes(parsed.preset)
+          ? parsed.preset
+          : parsed.preset === 'ai_unlock' || parsed.enableWarp
+          ? 'warp_mode'
+          : 'normal_mode';
+
+        const resolvedMode = 'tun';
+        const resolvedStrict = false;
+        const resolvedWarp = resolvedPreset === 'warp_mode';
+
+        const validDns = ['cloudflare', 'google', 'quad9', 'custom'].includes(parsed.dnsProvider)
+          ? parsed.dnsProvider
+          : 'cloudflare';
+
+        const resolvedSocksPort =
+          Number(parsed.localSocksPort) > 1024
+            ? Number(parsed.localSocksPort)
+            : Number(parsed.socksPort) > 1024
+            ? Number(parsed.socksPort)
+            : DEFAULT_SETTINGS.socksPort;
+        const resolvedHttpPort =
+          Number(parsed.localHttpPort) > 1024
+            ? Number(parsed.localHttpPort)
+            : Number(parsed.httpPort) > 1024
+            ? Number(parsed.httpPort)
+            : DEFAULT_SETTINGS.httpPort;
+
+        return {
+          ...DEFAULT_SETTINGS,
+          ...parsed,
+          preset: resolvedPreset,
+          mode: resolvedMode,
+          strictRoute: resolvedStrict,
+          enableWarp: resolvedWarp,
+          socksPort: resolvedSocksPort,
+          httpPort: resolvedHttpPort,
+          localSocksPort: resolvedSocksPort,
+          localHttpPort: resolvedHttpPort,
+          clashApiPort: Number(parsed.clashApiPort) > 1024 ? Number(parsed.clashApiPort) : DEFAULT_SETTINGS.clashApiPort,
+          bypassLan: parsed.bypassLan !== undefined ? Boolean(parsed.bypassLan) : true,
+          dnsProvider: validDns,
+        };
+      }
+      return DEFAULT_SETTINGS;
+    } catch {
+      return DEFAULT_SETTINGS;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('manja_vpn_settings', JSON.stringify(settings));
+    } catch (e) {
+      console.error(e);
+    }
+  }, [settings]);
 
   const addSessionRecord = (record: DataSessionRecord) => {
     setHistory((prev) => [record, ...prev.slice(0, 99)]);
@@ -158,6 +174,34 @@ export function useVpnStorage() {
     } catch (e) {
       console.error(e);
     }
+  };
+
+  const clearEphemeralSession = () => {
+    try {
+      sessionStorage.clear();
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const lockProfileInPlace = (id: string, encryptedCode: string) => {
+    setProfiles((prev) =>
+      prev.map((p) =>
+        p.id === id
+          ? {
+              id: p.id,
+              name: p.name,
+              protocol: p.protocol,
+              server: 'LOCKED_NODE',
+              port: 443,
+              isLockedCode: true,
+              encryptedCode,
+              latency: p.latency,
+              createdAt: p.createdAt,
+            }
+          : p
+      )
+    );
   };
 
   const addProfile = (newProfile: VpnProfile) => {
@@ -207,5 +251,7 @@ export function useVpnStorage() {
     history,
     addSessionRecord,
     clearHistory,
+    clearEphemeralSession,
+    lockProfileInPlace,
   };
 }

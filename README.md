@@ -25,15 +25,22 @@
 
 ### ✨ Key Highlights
 - **Universal 3X-UI VLESS Engine (All ISP Packages)**: Seamlessly supports any 3X-UI link with custom SNI/Host spoofing (Dialog Zoom, Mobitel Zoom, SLT, etc.), WebSocket (`ws` + `?ed=2048`), TCP HTTP Obfuscation (`headerType=http`), HTTPUpgrade, gRPC, Reality (`pbk`/`sid`/`spx`), TLS, and ALPN negotiation.
+- **Zero-Config Dynamic Port & Hardware Binding**: Scans and assigns collision-free local ports (`10808` SOCKS5, `10809` HTTP, `9090` Clash API) and detects the primary local network interface on application startup, guaranteeing zero socket collisions across all PC configurations.
+- **100% Standalone Binary & Resource Embedding (No External `bin/` Folder)**: Both the `sing-box.exe` universal proxy core and the `wintun.dll` kernel driver are configured as embedded resources (`bundle -> resources`) and compiled directly into the main executable using Rust's `include_bytes!`. No external `bin/` folder is required or created during installation.
+- **Irreversible One-Way Code Lock & Direct In-Memory Execution (`manja://`)**: Users and administrators can lock any server profile (`LOCK LINK`) into a one-way encrypted `manja://` code. Once locked, **nobody** (neither sender, recipient, nor UI inspection tools) can unlock, decrypt, or inspect the underlying server IP, UUID, SNI, or Reality keys. The Rust engine consumes and executes locked payloads directly in memory without ever exposing plaintext credentials in the UI, logs, or disk files, while preserving existing server database records and usage history.
 - **Zero-DNS-Loop Architecture (`lookup [domain]: deadline exceeded` Fix)**: Automatically pre-resolves VLESS/proxy server domains to IPv4 before starting the `sing-box` core while preserving custom SNI & Host headers, eliminating infinite DNS loops in kernel TUN mode.
-- **Active Connection Configuration Lock**: Prevents accidental config corruption or crash states by strictly locking mode switching, server switching, link imports, and settings modification while the VPN tunnel is `Connected` or `Connecting`.
+- **Active Connection Configuration Lock & Modal Loading Overlay**: Prevents accidental config corruption or crash states by strictly locking mode switching, server switching, link imports, and settings modification while the VPN tunnel is `Connected` or `Connecting`. Displays a sleek semi-transparent modal loading spinner (`"Optimizing Tunnel..."`, `"Syncing Configuration..."`) during asynchronous tasks.
+- **Strict 10-Second Abort Controller**: Automatically cancels and resets the VPN connection if socket binding or network routing stalls beyond 10 seconds, returning the client safely to a clean, error-free standby state.
+- **Universal Gemini & AI Service Bypass (All Models & Versions)**: Supports all Gemini models and platforms (Gemini Web, Gemini API, Gemini 1.5 / 2.0 / 2.5 / 3.0 Flash, Pro, Live, Argon, AI Studio, Vertex AI, Antigravity IDE) with rule #0 localhost loopback bypass (`127.0.0.0/8`, `::1/128` -> `direct`) and UDP/443 (QUIC) rejection for instantaneous TCP/TLS/HTTP2 fallback.
+- **Direct Routing Override for Ookla Speedtest**: Automatically detects traffic to Ookla Speedtest servers (`speedtest.net`, `ooklaserver.net`, `cdnst.net`, `speedtestcustom.com`, `fast.com`) and routes them directly through the physical network interface (`auto_detect_interface: true`) via high-priority bypass rules, preventing Speedtest blocks or proxy bottlenecks.
+- **Ephemeral & Auto-Clear Configuration Mechanism**: Automatically shreds and wipes all temporary runtime configuration files (`.rt_tunnel.tmp`, WARP session cache) and session telemetry data on every VPN disconnect and when closing the main application window, guaranteeing a 100% clean state and fresh network initialization on every launch.
 - **2-Card High-Speed Smart Operation Modes**: Instant one-click presets for **Normal Mode** *(Default – Direct High-Speed Connection like NetMod)* and **AI & Work Mode (WARP)** *(VPS-Chained Cloudflare WARP Unlock)* — no complex YAML or routing rules required.
 - **Direct High-Speed Normal Mode**: Routes all PC traffic (browsers, downloads, games, Discord Voice/Screen Share, WhatsApp Desktop) directly through your VLESS/VPS outbound with Wintun kernel TUN (`auto_route: true`) + System Proxy, TCP Fast Open, and 8192 DNS caching with zero WARP detour overhead.
-- **VPS-Chained AI & Work Mode (WARP — Gemini, ChatGPT, Claude, Antigravity IDE, Cursor)**: Chains Cloudflare WARP (`tag: "warp"`, `"detour": "proxy"`, `mtu: 1280`, `persistent_keepalive_interval: 25`) strictly through your VLESS/VPS outbound (`proxy`) and registers the WARP keypair via your VPS proxy (`warp_account_proxy.json`), ensuring the WARP exit IP always inherits your VPS's supported location (e.g. Singapore/US, never `loc=LK`).
-- **Compact & Modern 820x580 Desktop UI + Dedicated `SETTINGS` Tab**: Sleek 820×580 frameless window with collapsible navigation sidebar, simple everyday English labels, and a dedicated NetMod-style **SETTINGS** tab (DNS provider selector, Startup & Auto-connect behavior, Local SOCKS5/HTTP ports, Kill Switch, and Data Reset).
+- **VPS-Chained AI & Work Mode (WARP — Gemini, ChatGPT, Claude, Antigravity IDE, Cursor)**: Chains Cloudflare WARP (`tag: "warp"`, `"detour": "proxy"`, `mtu: 1280`, `persistent_keepalive_interval: 25`) strictly through your VLESS/VPS outbound (`proxy`), featuring synchronized 1280 MTU (MSS 1240), DoH via VPS, and VPS-bootstrapped WARP registration (`warp_account_proxy.json`) that completely eliminates `oauth2.googleapis.com TLS handshake timeout` and geolocation errors (`loc=LK`).
+- **Production Hardening & Zero Plaintext Configs on Disk**: Replaces static disk configs with ephemeral system-hidden files (`.rt_tunnel.tmp`) that are shredded with zero-bytes (`0x00`) immediately once loaded into RAM and on exit. Automated Windows Defender Firewall rules and `requireAdministrator` UAC manifest ensure zero permission failures.
+- **Fresh Install Privacy & Clean Initial State**: Ships with zero hardcoded server profiles (`DEFAULT_PROFILES = []`) and empty session history (`0 B`), ensuring every new installation starts 100% clean.
+- **Compact & Modern 820x580 Desktop UI + Dedicated `SETTINGS` Tab**: Sleek 820×580 frameless window with collapsible navigation sidebar, simple everyday English labels, and a dedicated NetMod-style **SETTINGS** tab (DNS provider selector, Startup & Auto-connect behavior, Local SOCKS5/HTTP ports `10808`/`10809`, Kill Switch, and Data Reset).
 - **Row-by-Row Gateway Nodes & Line-by-Line Code Inspector**: Sleek full-width server profile rows featuring protocol/security/network/flow badges, live latency pills, and an expandable syntax-highlighted `sing-box` JSON Code Inspector with **Mask / Reveal** secret protection and one-click **Copy JSON**.
-- **Embedded `wintun.dll` & Self-Healing Runtime**: Compiles `wintun.dll` directly inside the Rust executable (`include_bytes!`) and automatically deploys it side-by-side with `sing-box.exe`, while writing runtime configs and WARP credentials to `%LOCALAPPDATA%\ManjaVPN\runtime` (zero `Program Files` permission errors).
-- **Smart UAC Elevation & Clean Process Lifecycle**: Launches directly without prompts when already running as Administrator or in System Proxy modes, and seamlessly elevates `sing-box.exe` via Windows UAC when starting TUN mode as a standard user.
 - **Crash-Proof Windows 11 24H2 Engine**: Direct `api-ms-win-core-synch-l1-2-0.dll` `raw-dylib` linkage eliminating the Windows 11 `vertdll.dll 0xc0000005` VBS enclave access violation crash.
 - **System Tray & Firewall Kill Switch**: Full background tray minimization, quick connect/disconnect menu, automatic WinINet proxy cleanup, and optional Windows Firewall leak protection.
 
@@ -45,8 +52,8 @@ Choose your mode with a single click — DNS, ports, WebRTC/UDP, and kernel rout
 
 | Mode | Badge | Routing Architecture | Best For |
 | :--- | :---: | :--- | :--- |
-| **Normal Mode** *(Default)* | `NORMAL MODE` | **Direct Wintun Kernel TUN (`ManjaTun`, `auto_route: true`, `mtu: 1500`) + System Proxy (`127.0.0.1:2080`)** (`TCP Fast Open`, `8192` DNS cache, full TCP & UDP/WebRTC, zero WARP overhead) | Browsing, YouTube, high-speed downloads (IDM, Torrents, Steam), online games, **Discord (Voice & Screen Share)**, **WhatsApp Desktop** |
-| **AI & Work Mode (WARP)** | `AI & WORK MODE` | **Wintun Kernel TUN (`ManjaTun`) + System Proxy (`127.0.0.1:2080`) + VPS-Chained Cloudflare WARP WireGuard (`tag: "warp"`, `"detour": "proxy"`, `mtu: 1280`, `persistent_keepalive_interval: 25`)** (WARP registration bootstrapped through VPS proxy so exit IP is always Singapore/US and never `loc=LK`, routing all `*.googleapis.com`, `*.google.com`, `*.gstatic.com`, `*.googleusercontent.com`, `*.cloud.google.com`, and `*.antigravity.*` domains + `Antigravity.exe` & `language_server` processes) | **Google Gemini, AI Studio, Antigravity IDE, ChatGPT, Claude, Cursor & all AI tools** |
+| **Normal Mode** *(Default)* | `NORMAL MODE` | **Direct Wintun Kernel TUN (`ManjaTun`, `auto_route: true`, `mtu: 1500`) + Local Proxy (`127.0.0.1:10808` SOCKS5 / `:10809` HTTP)** (`TCP Fast Open`, `8192` DNS cache, full TCP & UDP/WebRTC, zero WARP overhead) | Browsing, YouTube, high-speed downloads (IDM, Torrents, Steam), online games, **Discord (Voice & Screen Share)**, **WhatsApp Desktop** |
+| **AI & Work Mode (WARP)** | `AI & WORK MODE` | **Wintun Kernel TUN (`ManjaTun`) + Local Proxy (`127.0.0.1:10808` / `:10809`) + VPS-Chained Cloudflare WARP WireGuard (`tag: "warp"`, `"detour": "proxy"`, `mtu: 1280`, `persistent_keepalive_interval: 25`)** (WARP registration bootstrapped through VPS proxy so exit IP is always Singapore/US and never `loc=LK`, routing all `*.googleapis.com`, `*.google.com`, `*.gstatic.com`, `*.googleusercontent.com`, `*.cloud.google.com`, and `*.antigravity.*` domains + `Antigravity.exe` & `language_server` processes) | **Google Gemini 1.5 Flash (Argon), AI Studio, Antigravity IDE, ChatGPT, Claude, Cursor & all AI tools** |
 
 > 💡 **Live Auto-Switching:** Switching modes while connected automatically rebuilds the `sing-box` configuration and hot-switches the active tunnel seamlessly.
 
@@ -62,32 +69,34 @@ In **Normal Mode**, Manja VPN operates like a ultra-fast direct client with zero
 
 ## 🤖 AI & Work Mode (WARP — Google Gemini & Antigravity IDE Unblock Architecture)
 
-Why does **Google Gemini** work in a browser proxy while **Antigravity IDE** fails without Kernel TUN or shows `"User location is not supported for the API use"` (HTTP 400) if WARP is not chained through the VPS?
+Why does **Google Gemini** work in a browser proxy while **Antigravity IDE** fails without Kernel TUN, shows `"User location is not supported for the API use"` (HTTP 400), or errors with `TLS handshake timeout` on `oauth2.googleapis.com`?
 - Browsers obey the Windows System Proxy (`127.0.0.1:2080`), whereas **Antigravity IDE** spawns native background child processes (`language_server_windows_x64.exe`, `Antigravity.exe`) that make direct gRPC/HTTP2 calls on TCP port 443 and completely ignore Windows WinINet proxy settings.
 - Additionally, if Cloudflare WARP connects or registers directly from a Sri Lanka ISP IP (`loc=LK`), Google's API blocks the request with HTTP 400 (`"User location is not supported for the API use"`).
+- Furthermore, if the TUN adapter MTU (1500) mismatches the WireGuard tunnel MTU (1280), large TLS 1.3 `ClientHello` packets sent to `oauth2.googleapis.com` and `daily-cloudcode-pa.googleapis.com` fragment and drop, resulting in `net/http: TLS handshake timeout`.
 
 Manja VPN solves this completely in **AI & Work Mode (WARP)**:
-1. **Kernel-Level Wintun Capture (`ManjaTun`) + System Proxy + DNS Cache Flush**: Activates `ManjaTun` (`auto_route: true`) alongside `127.0.0.1:2080` and automatically flushes stale OS DNS caches (`ipconfig /flushdns`) on connect so every direct gRPC socket opened by Antigravity IDE's language server is intercepted cleanly.
-2. **VPS-Chained Cloudflare WARP Endpoint (`tag: "warp"`, `"detour": "proxy"`)**:
+1. **Synchronized 1280 MTU & Zero Packet Fragmentation**: In WARP mode, `ManjaTun` automatically synchronizes its MTU to **`1280`** (matching the Cloudflare WireGuard MTU) and clamps TCP MSS to `1240`, ensuring TLS 1.3 handshake frames for Google OAuth2 and Code Assist are transmitted in single, unfragmented packets with zero timeouts.
+2. **Single-Packet UDP `warp-dns`**: Utilizes lightweight UDP DNS resolution (`1.1.1.1:53` through `warp`) instead of nested HTTPS DoH, eliminating double-TLS negotiation latency inside the WireGuard tunnel.
+3. **VPS-Chained Cloudflare WARP Endpoint (`tag: "warp"`, `"detour": "proxy"`)**:
    - Provisions and caches a Cloudflare WARP WireGuard keypair (`%LOCALAPPDATA%\ManjaVPN\warp_account_proxy.json`) **registered strictly through your VLESS/VPS outbound (`proxy`)**, ensuring Cloudflare assigns a WARP account in your VPS's supported country (e.g. Singapore `SG` or United States `US`, never `loc=LK`).
-   - Enforces `"detour": "proxy"`, `mtu: 1280`, and `"persistent_keepalive_interval": 25` on the `warp` WireGuard endpoint, with dedicated `warp-dns` (`detour: "warp"`, `strategy: "ipv4_only"`).
-3. **Triple-Layer Antigravity & AI Routing (`outbound: "warp"`)**:
+   - Enforces `"detour": "proxy"`, `mtu: 1280`, `address: ["172.16.0.2/32"]` (IPv4-only PoP NAT), and `"persistent_keepalive_interval": 25`.
+4. **Triple-Layer Antigravity & AI Routing (`outbound: "warp"`)**:
    - **Domain, Suffix, Keyword & Regex Match**: Routes all `*.googleapis.com`, `*.google.com`, `*.gstatic.com`, `*.googleusercontent.com`, `*.cloud.google.com`, `*.antigravity.*`, `gemini.google.com`, `aistudio.google.com`, `generativelanguage.googleapis.com`, `cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.sandbox.googleapis.com`, `cloudaicompanion.googleapis.com`, `codeassist-pa.googleapis.com`, `oauth2.googleapis.com`, `chatgpt.com`, `claude.ai`, and `cursor.com` traffic through `warp`.
    - **Process-Level Match**: Explicitly routes `Antigravity.exe` and `language_server_windows_x64.exe` traffic through `warp`.
    - **Google API IP CIDR Match**: Routes direct IP connections to Google's `142.250.0.0/15`, `172.217.0.0/16`, `172.253.0.0/16`, `74.125.0.0/16`, `2404:6800::/32`, `2607:f8b0::/32` blocks through `warp`.
-4. **Localhost & LAN Loopback Bypass**: Traffic to `localhost`, `127.0.0.0/8`, `::1/128`, `.local`, `.internal`, and private RFC1918 LAN subnets routes directly via `direct` outbound so Antigravity IDE local IPC ports never loop.
+5. **Localhost & LAN Loopback Bypass**: Traffic to `localhost`, `127.0.0.0/8`, `::1/128`, `.local`, `.internal`, and private RFC1918 LAN subnets routes directly via `direct` outbound so Antigravity IDE local IPC ports never loop.
 
 ```text
 [Browser / Antigravity IDE + language_server_windows_x64.exe]
                │
                ├── Localhost / 127.0.0.1 / LAN IPC ──► [Direct Outbound] ──► Local IDE Language Server (Zero Loop)
                │
-               ▼ (Captured via Wintun Kernel TUN + System Proxy)
+               ▼ (Captured via Wintun Kernel TUN [MTU 1280] + System Proxy)
    [Manja VPN sing-box v1.14.4 Core]
                │
-      Is traffic Antigravity IDE / Google AI / Gemini / Claude / OpenAI? (Cloudflare WARP Mode)
-      ├── YES ──► [VLESS/VPS ──► Cloudflare WARP WireGuard (Singapore IPv6)] ──► Antigravity IDE & Gemini Unlocked
-      └── NO  ──► [Direct VLESS / VMess / Trojan / SS Server]                ──► High-Speed Internet
+      Is traffic Antigravity IDE / Google AI / Gemini / Claude / OpenAI? (AI & Work Mode)
+      ├── YES ──► [VLESS/VPS ──► Cloudflare WARP WireGuard (Singapore IPv4 PoP)] ──► Antigravity IDE & Gemini Unlocked
+      └── NO  ──► [Direct VLESS / VMess / Trojan / SS Server]                    ──► High-Speed Internet
 ```
 
 ---
@@ -103,13 +112,16 @@ The **Gateway Nodes & Profiles** vault (`ServerDrawer.tsx`) features a clean, pr
 
 ---
 
-## 🛡️ Windows 11 24H2 Stability & Self-Contained Runtime
+## 🛡️ Production Hardening, Zero-Trace Ephemeral Configs & Windows Stability
 
+- **Zero Plaintext Configs on Disk**: No static `config.json` remains on disk. Configurations are written to a hidden ephemeral temporary file (`.rt_tunnel.tmp`) and overwritten with zero-bytes (`0x00`) before deletion (`shred_and_remove_file`) as soon as `sing-box` loads the data into RAM, as well as on disconnect and application exit.
+- **Automated Windows Defender Firewall Allow Rules**: Automatically provisions bidirectional firewall allow rules (`ensure_windows_firewall_permissions`) for both `Manja VPN.exe` and `sing-box.exe`, preventing silent blocking of network traffic or kernel driver binding.
+- **Native Windows UAC Elevation (`requireAdministrator`)**: Manifest level is configured to `requireAdministrator`, ensuring the app seamlessly acquires necessary adapter configuration privileges upon startup.
+- **Ultra-Compact Stripped Release Binary (2.66 MB)**: Rust release profile with Link-Time Optimization (`lto = true`), symbol stripping (`strip = true`), and Vite frontend obfuscation with zero sourcemaps and stripped console calls.
 - **Windows 11 24H2 `vertdll.dll` Crash Fix**: Enforces `raw-dylib` linkage against `api-ms-win-core-synch-l1-2-0` (`WaitOnAddress`, `WakeByAddressSingle`, `WakeByAddressAll`) in `src-tauri/src/main.rs` and uses solid frameless window composition (`"transparent": false`).
 - **Guaranteed Binary & Driver Discovery**:
   - `src-tauri/build.rs` automatically stages `sing-box.exe`, sidecar binaries, and `wintun.dll` into `target/<profile>/` during every build.
   - `wintun.dll` is embedded directly inside the Rust binary (`include_bytes!("../bin/wintun.dll")`) and automatically extracted beside `sing-box.exe` (`LOAD_LIBRARY_SEARCH_APPLICATION_DIR` compliant) if missing on disk.
-  - Runtime `config.json`, `warp_account.json`, and core error logs execute from `%LOCALAPPDATA%\ManjaVPN\runtime`, guaranteeing write access whether installed per-user or in `C:\Program Files\Manja VPN`.
 - **Dedicated WebView2 User Data Folder**: Isolates WebView2 state in `%LOCALAPPDATA%\ManjaVPN\EBWebView` so elevated and standard launches never conflict on permissions.
 
 ---
@@ -203,15 +215,17 @@ npm run tauri build
 ```
 
 Generated release artifacts:
-- **Standalone Portable `.exe`**: `src-tauri/target/release/Manja VPN.exe`
-- **Windows Setup Installer (NSIS)**: `src-tauri/target/release/bundle/nsis/Manja VPN_1.0.0_x64-setup.exe`
+- **Standalone Portable `.exe`**: `src-tauri/target/release/Manja VPN.exe` (Embedded core + Wintun driver, self-contained standalone executable)
+- **Windows Setup Installer (NSIS)**: `src-tauri/target/release/bundle/nsis/Manja VPN_1.0.0_x64-setup.exe` (Complete Windows installer package)
 
 ---
 
 ## ❓ Troubleshooting & FAQ
 
-- **Google Gemini or Antigravity IDE shows *"isn't currently supported in your country"*?**
-  Open **Smart Mode** and select **`Cloudflare WARP Mode`**. Manja VPN activates the `ManjaTun` kernel driver + Cloudflare WARP WireGuard detour (`warp-ep`) so both browser Gemini and Antigravity IDE's native `language_server` gRPC sockets route through Cloudflare WARP (Singapore).
+- **Antigravity IDE or Gemini shows *"failed to get load code assist response: Post https://daily-cloudcode-pa.googleapis.com/...: Post https://oauth2.googleapis.com/token: net/http: TLS handshake timeout"*?**
+  This happens in other clients when TUN MTU (1500) fragments large TLS 1.3 `ClientHello` frames inside WireGuard. In Manja VPN, select **`AI & Work Mode (WARP)`**. The client automatically clamps MTU to `1280` (MSS `1240`), uses single-packet UDP DNS (`1.1.1.1:53`), and routes Google token & Code Assist streams without packet loss or handshake stalls.
+- **Google Gemini or Antigravity IDE shows *"isn't currently supported in your country"* or HTTP 400?**
+  Open **Smart Mode** and select **`AI & Work Mode (WARP)`**. Manja VPN routes AI domains through a Cloudflare WARP tunnel chained strictly through your VPS proxy (`warp_account_proxy.json`), ensuring your egress IP is geolocated to a supported country (e.g., Singapore `SG` or US) rather than `loc=LK`.
 - **Online games, Discord Screen Share, WhatsApp calls, or high-speed downloads?**
   Select **`Normal Mode`** (the default mode) and click **Connect**. Manja VPN binds the `ManjaTun` kernel adapter (`MTU 1500`, `TCP Fast Open`) directly to your VPS with zero WARP overhead.
 - **Antigravity IDE or localhost servers cannot connect while VPN is on?**

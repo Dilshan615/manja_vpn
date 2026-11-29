@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { invoke } from '@tauri-apps/api/tauri';
 import { VpnProfile } from '../types/vpn';
 import {
   Server,
@@ -28,6 +29,7 @@ interface ServerDrawerProps {
   onImportClipboard: () => void;
   onDeleteProfile: (id: string) => void;
   onPingAll: () => void;
+  onLockProfile?: (id: string, encryptedCode: string) => void;
   isOpen?: boolean;
   onClose?: () => void;
   embedded?: boolean;
@@ -41,6 +43,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
   onImportClipboard,
   onDeleteProfile,
   onPingAll,
+  onLockProfile,
   isOpen = true,
   onClose,
   embedded = false,
@@ -51,7 +54,64 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
   const [expandedCodeIds, setExpandedCodeIds] = useState<Record<string, boolean>>({});
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedLockId, setCopiedLockId] = useState<string | null>(null);
   const [lockAlert, setLockAlert] = useState(false);
+
+  const buildShareUriFromProfile = (p: VpnProfile): string => {
+    if (p.encryptedCode) return p.encryptedCode;
+    if (p.protocol === 'vless') {
+      const params = new URLSearchParams();
+      if (p.network) params.set('type', p.network);
+      if (p.security) params.set('security', p.security);
+      if (p.sni) params.set('sni', p.sni);
+      if (p.fp) params.set('fp', p.fp);
+      if (p.pbk) params.set('pbk', p.pbk);
+      if (p.sid) params.set('sid', p.sid);
+      if (p.spx) params.set('spx', p.spx);
+      if (p.flow) params.set('flow', p.flow);
+      if (p.path) params.set('path', p.path);
+      if (p.host) params.set('host', p.host);
+      if (p.serviceName) params.set('serviceName', p.serviceName);
+      if (p.headerType && p.headerType !== 'none') params.set('headerType', p.headerType);
+      if (p.alpn && p.alpn.length > 0) params.set('alpn', p.alpn.join(','));
+      const tag = encodeURIComponent(p.name || 'Manja_Server');
+      return `vless://${p.uuid || ''}@${p.server}:${p.port}?${params.toString()}#${tag}`;
+    }
+    if (p.protocol === 'trojan') {
+      const params = new URLSearchParams();
+      if (p.network) params.set('type', p.network);
+      if (p.security) params.set('security', p.security);
+      if (p.sni) params.set('sni', p.sni);
+      if (p.path) params.set('path', p.path);
+      if (p.host) params.set('host', p.host);
+      const tag = encodeURIComponent(p.name || 'Manja_Server');
+      return `trojan://${p.password || ''}@${p.server}:${p.port}?${params.toString()}#${tag}`;
+    }
+    return JSON.stringify(getProfileOutboundJson(p, false));
+  };
+
+  const copyLockedCode = async (p: VpnProfile, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      let lockedUri = p.encryptedCode;
+      if (!lockedUri) {
+        const rawUri = buildShareUriFromProfile(p);
+        lockedUri = await invoke<string>('encrypt_server_link', { rawLink: rawUri });
+      }
+      if (lockedUri) {
+        await navigator.clipboard.writeText(lockedUri);
+        if (!p.isLockedCode && onLockProfile) {
+          onLockProfile(p.id, lockedUri);
+        }
+        setCopiedLockId(p.id);
+        setTimeout(() => {
+          setCopiedLockId(null);
+        }, 2000);
+      }
+    } catch (err) {
+      console.error('Failed to generate locked code:', err);
+    }
+  };
 
   const triggerLockAlert = () => {
     setLockAlert(true);
@@ -145,6 +205,17 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
   };
 
   const getProfileOutboundJson = (p: VpnProfile, maskSecrets: boolean) => {
+    if (p.isLockedCode) {
+      return {
+        type: p.protocol || 'vless',
+        tag: 'proxy',
+        status: 'ONE_WAY_ENCRYPTED_CODE_LOCK',
+        server: '[ENCRYPTED_IN_MEMORY_ONLY]',
+        credentials: '[IRREVERSIBLY_LOCKED]',
+        execution_mode: 'Direct In-Memory Native Engine',
+      };
+    }
+
     const mask = (str?: string) => {
       if (!str) return '';
       if (!maskSecrets) return str;
@@ -376,7 +447,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
               title={
                 isLocked
                   ? 'Disconnect VPN to modify settings or servers'
-                  : 'Import Raw sing-box JSON'
+                  : 'Import Raw JSON Configuration'
               }
               className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border text-xs font-mono transition-all ${
                 isLocked
@@ -469,7 +540,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
             <textarea
               value={manualInput}
               onChange={(e) => setManualInput(e.target.value)}
-              placeholder="Paste vless://, vmess://, trojan://, ss:// link or raw sing-box JSON configuration here..."
+              placeholder="Paste vless://, vmess://, trojan://, ss:// link or raw JSON configuration here..."
               rows={6}
               className="w-full text-xs font-mono p-3 bg-transparent text-slate-200 focus:outline-none focus:ring-1 focus:ring-cyan-400 resize-y leading-relaxed"
             />
@@ -536,8 +607,9 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
           filteredProfiles.map((p, index) => {
             const isSelected = p.id === activeProfileId;
             const isCodeExpanded = !!expandedCodeIds[p.id];
-            const isRevealed = !!revealedSecrets[p.id];
+            const isRevealed = p.isLockedCode ? false : !!revealedSecrets[p.id];
             const isCopied = copiedId === p.id;
+            const isLockCopied = copiedLockId === p.id;
 
             const outboundObj = getProfileOutboundJson(p, !isRevealed);
             const jsonString = JSON.stringify(outboundObj, null, 2);
@@ -620,6 +692,14 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
                             {p.flow}
                           </span>
                         )}
+
+                        {/* Locked Code Protection Badge */}
+                        {p.isLockedCode && (
+                          <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-md bg-emerald-950/60 text-emerald-300 border border-emerald-500/40 flex items-center space-x-1">
+                            <Lock className="w-2.5 h-2.5 text-emerald-400" />
+                            <span>LOCKED CODE</span>
+                          </span>
+                        )}
                       </div>
 
                       {/* Profile Name */}
@@ -635,20 +715,45 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
                       <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5 flex items-center space-x-2">
                         <span className="flex items-center space-x-1 text-cyan-400/80">
                           <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 inline-block animate-pulse" />
-                          <span>Encrypted Route</span>
+                          <span>{p.isLockedCode ? 'Protected Master-Key Tunnel' : 'Encrypted Route'}</span>
                         </span>
                         <span>•</span>
                         <span className="text-slate-500 truncate">
-                          SNI: {p.sni || 'direct'} : {p.port || 443}
+                          {p.isLockedCode
+                            ? 'Endpoint: [Protected by Code Lock]'
+                            : `SNI: ${p.sni || 'direct'} : ${p.port || 443}`}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Right Column: Latency Badge, Code Toggle, Active Check, Delete Button */}
+                  {/* Right Column: Latency Badge, Lock Code Export, Code Toggle, Active Check, Delete Button */}
                   <div className="flex items-center space-x-2 shrink-0 self-center">
                     {/* Latency / Ping Badge */}
                     {getLatencyBadge(p.latency)}
+
+                    {/* Copy Master-Key Encrypted Locked Code Button */}
+                    <button
+                      onClick={(e) => copyLockedCode(p, e)}
+                      className={`flex items-center space-x-1 px-2.5 py-1 rounded-xl text-xs font-mono border transition-all active:scale-95 ${
+                        isLockCopied
+                          ? 'bg-emerald-950 border-emerald-400 text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
+                          : 'bg-purple-950/50 border-purple-500/30 text-purple-300 hover:text-white hover:border-purple-400'
+                      }`}
+                      title="Copy Encrypted Locked Share Code (manja://)"
+                    >
+                      {isLockCopied ? (
+                        <>
+                          <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
+                          <span className="text-[10px] font-bold">LOCKED!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3 h-3" />
+                          <span className="text-[10px] font-bold">LOCK LINK</span>
+                        </>
+                      )}
+                    </button>
 
                     {/* Expandable Code Toggle Button */}
                     <button
@@ -713,50 +818,59 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
                     <div className="flex items-center justify-between px-4 py-2 bg-black/40 border-b border-white/5 text-xs font-mono">
                       <div className="flex items-center space-x-2 text-slate-400">
                         <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                        <span className="text-[11px] font-bold text-slate-200">SING-BOX OUTBOUND SCHEMA</span>
+                        <span className="text-[11px] font-bold text-slate-200">SERVER CONFIGURATION DETAILS</span>
                         <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-emerald-400">
                           {codeLines.length} ROWS
                         </span>
                       </div>
 
                       <div className="flex items-center space-x-2">
-                        {/* Mask / Reveal Secret Toggle */}
-                        <button
-                          onClick={(e) => toggleRevealSecret(p.id, e)}
-                          className="flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono text-slate-400 hover:text-white bg-white/5 border border-white/5 hover:border-white/10"
-                          title={isRevealed ? 'Hide sensitive IP & UUID' : 'Reveal sensitive IP & UUID'}
-                        >
-                          {isRevealed ? (
-                            <>
-                              <EyeOff className="w-3 h-3 text-amber-400" />
-                              <span>Mask</span>
-                            </>
-                          ) : (
-                            <>
-                              <Eye className="w-3 h-3 text-cyan-400" />
-                              <span>Reveal</span>
-                            </>
-                          )}
-                        </button>
+                        {p.isLockedCode ? (
+                          <span className="flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono text-emerald-300 bg-emerald-950/50 border border-emerald-500/30">
+                            <Lock className="w-3 h-3 text-emerald-400" />
+                            <span>Master-Key Locked (Credentials Protected)</span>
+                          </span>
+                        ) : (
+                          <>
+                            {/* Mask / Reveal Secret Toggle */}
+                            <button
+                              onClick={(e) => toggleRevealSecret(p.id, e)}
+                              className="flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono text-slate-400 hover:text-white bg-white/5 border border-white/5 hover:border-white/10"
+                              title={isRevealed ? 'Hide sensitive IP & UUID' : 'Reveal sensitive IP & UUID'}
+                            >
+                              {isRevealed ? (
+                                <>
+                                  <EyeOff className="w-3 h-3 text-amber-400" />
+                                  <span>Mask</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="w-3 h-3 text-cyan-400" />
+                                  <span>Reveal</span>
+                                </>
+                              )}
+                            </button>
 
-                        {/* Copy Code Button */}
-                        <button
-                          onClick={(e) => copyConfigJson(p.id, jsonString, e)}
-                          className="flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono text-cyan-300 hover:text-white bg-cyan-950/50 border border-cyan-500/30 hover:border-cyan-400 shadow-sm"
-                          title="Copy raw outbound JSON"
-                        >
-                          {isCopied ? (
-                            <>
-                              <CheckCheck className="w-3 h-3 text-emerald-400" />
-                              <span className="text-emerald-400 font-bold">COPIED!</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" />
-                              <span>COPY JSON</span>
-                            </>
-                          )}
-                        </button>
+                            {/* Copy Code Button */}
+                            <button
+                              onClick={(e) => copyConfigJson(p.id, jsonString, e)}
+                              className="flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono text-cyan-300 hover:text-white bg-cyan-950/50 border border-cyan-500/30 hover:border-cyan-400 shadow-sm"
+                              title="Copy raw outbound JSON"
+                            >
+                              {isCopied ? (
+                                <>
+                                  <CheckCheck className="w-3 h-3 text-emerald-400" />
+                                  <span className="text-emerald-400 font-bold">COPIED!</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>COPY JSON</span>
+                                </>
+                              )}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 

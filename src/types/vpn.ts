@@ -26,6 +26,8 @@ export interface VpnProfile {
   host?: string; // ws / http / custom ISP host header
   serviceName?: string; // grpc service name
   rawConfig?: any; // If imported directly as sing-box outbound/JSON
+  isLockedCode?: boolean; // True when imported from an encrypted manja:// locked code
+  encryptedCode?: string; // Original encrypted manja:// share link
   latency?: number; // ms
   createdAt: number;
 }
@@ -78,6 +80,17 @@ export interface VpnStatus {
     mode: string;
   } | null;
   error_message: string | null;
+  socks_port?: number;
+  http_port?: number;
+  clash_api_port?: number;
+}
+
+export interface DynamicNetworkEnv {
+  socks_port: number;
+  http_port: number;
+  clash_api_port: number;
+  local_interface_ip: string;
+  is_elevated: boolean;
 }
 
 export interface TrafficDataPoint {

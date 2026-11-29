@@ -12,24 +12,38 @@ function safeAtob(str: string): string {
   }
 }
 
-export function parseShareLink(raw: string): VpnProfile | null {
+export function parseShareLink(
+  raw: string,
+  meta?: { isLockedCode?: boolean; encryptedCode?: string }
+): VpnProfile | null {
   const link = raw.trim();
   if (!link) return null;
+
+  const attachMeta = (prof: VpnProfile | null): VpnProfile | null => {
+    if (!prof) return null;
+    if (meta?.isLockedCode) {
+      prof.isLockedCode = true;
+    }
+    if (meta?.encryptedCode) {
+      prof.encryptedCode = meta.encryptedCode;
+    }
+    return prof;
+  };
 
   // 1. JSON Sing-box Outbound or Complete Config
   if (link.startsWith('{')) {
     try {
       const parsed = JSON.parse(link);
       const outbound = parsed.outbounds ? parsed.outbounds[0] : parsed;
-      return {
+      return attachMeta({
         id: 'prof_' + Math.random().toString(36).substring(2, 9),
-        name: outbound.tag || 'Sing-Box JSON Profile',
+        name: outbound.tag || 'Custom JSON Profile',
         protocol: (outbound.type || 'custom') as any,
         server: outbound.server || '127.0.0.1',
         port: outbound.server_port || 443,
         rawConfig: outbound,
         createdAt: Date.now(),
-      };
+      });
     } catch (e) {
       // not valid JSON
     }
@@ -39,16 +53,21 @@ export function parseShareLink(raw: string): VpnProfile | null {
   if (link.startsWith('vless://')) {
     try {
       const parsedUrl = new URL(link);
-      const uuid = parsedUrl.username;
-      const server = parsedUrl.hostname;
+      const uuid = decodeURIComponent(parsedUrl.username).trim();
+      const server = parsedUrl.hostname.replace(/^\[|\]$/g, '').trim();
       const port = parseInt(parsedUrl.port || '443', 10);
-      const tag = decodeURIComponent(parsedUrl.hash.replace(/^#/, '')) || `VLESS ${server}`;
+      if (!uuid || !server || isNaN(port) || port <= 0 || port > 65535) {
+        return null;
+      }
+      const tag = decodeURIComponent(parsedUrl.hash.replace(/^#/, '')).trim() || `VLESS ${server}`;
 
       const params = parsedUrl.searchParams;
-      const pbk = params.get('pbk') || params.get('publicKey') || '';
-      let security = (params.get('security') || 'none').toLowerCase();
+      const pbk = (params.get('pbk') || params.get('publicKey') || '').trim();
+      let security = (params.get('security') || 'none').toLowerCase().trim();
       if (pbk) {
         security = 'reality';
+      } else if (security === 'xtls') {
+        security = 'tls';
       }
       const insecureParam = params.get('insecure') || params.get('allowInsecure');
       const insecure = insecureParam !== null ? (insecureParam === '1' || insecureParam === 'true') : true;
@@ -61,14 +80,17 @@ export function parseShareLink(raw: string): VpnProfile | null {
             .filter(Boolean)
         : undefined;
 
-      const rawType = (params.get('type') || 'tcp').toLowerCase();
-      const headerType = (params.get('headerType') || 'none').toLowerCase();
-      const sni = params.get('sni') || params.get('peer') || '';
-      const host = params.get('host') || '';
-      const path = params.get('path') || '';
-      const serviceName = params.get('serviceName') || '';
+      let rawType = (params.get('type') || params.get('net') || 'tcp').toLowerCase().trim();
+      if (rawType === 'xhttp' || rawType === 'splithttp') {
+        rawType = 'httpupgrade';
+      }
+      const headerType = (params.get('headerType') || 'none').toLowerCase().trim();
+      const sni = (params.get('sni') || params.get('peer') || '').trim();
+      const host = (params.get('host') || params.get('authority') || '').trim();
+      const path = decodeURIComponent(params.get('path') || '').trim();
+      const serviceName = decodeURIComponent(params.get('serviceName') || '').trim();
 
-      return {
+      return attachMeta({
         id: 'prof_' + Math.random().toString(36).substring(2, 9),
         name: tag,
         protocol: 'vless',
@@ -80,17 +102,17 @@ export function parseShareLink(raw: string): VpnProfile | null {
         security,
         insecure,
         sni,
-        fp: params.get('fp') || 'chrome',
+        fp: (params.get('fp') || params.get('fingerprint') || 'chrome').trim(),
         alpn,
-        flow: params.get('flow') || '',
+        flow: (params.get('flow') || '').trim(),
         pbk,
-        sid: params.get('sid') || params.get('shortId') || '',
-        spx: params.get('spx') || params.get('spiderX') || '',
+        sid: (params.get('sid') || params.get('shortId') || '').trim(),
+        spx: decodeURIComponent(params.get('spx') || params.get('spiderX') || '').trim(),
         path,
         host,
         serviceName,
         createdAt: Date.now(),
-      };
+      });
     } catch (e) {
       console.error('Failed to parse vless link:', e);
     }
@@ -111,7 +133,7 @@ export function parseShareLink(raw: string): VpnProfile | null {
             : Array.isArray(rawAlpn)
             ? rawAlpn
             : undefined;
-        return {
+        return attachMeta({
           id: 'prof_' + Math.random().toString(36).substring(2, 9),
           name: json.ps || `VMess ${json.add}`,
           protocol: 'vmess',
@@ -129,7 +151,7 @@ export function parseShareLink(raw: string): VpnProfile | null {
           host: json.host || '',
           serviceName: json.path || '',
           createdAt: Date.now(),
-        };
+        });
       }
     } catch (e) {
       console.error('Failed to parse vmess link:', e);
@@ -156,7 +178,7 @@ export function parseShareLink(raw: string): VpnProfile | null {
             .filter(Boolean)
         : undefined;
 
-      return {
+      return attachMeta({
         id: 'prof_' + Math.random().toString(36).substring(2, 9),
         name: tag,
         protocol: 'trojan',
@@ -174,7 +196,7 @@ export function parseShareLink(raw: string): VpnProfile | null {
         host: params.get('host') || '',
         serviceName: params.get('serviceName') || '',
         createdAt: Date.now(),
-      };
+      });
     } catch (e) {
       console.error('Failed to parse trojan link:', e);
     }
@@ -212,7 +234,7 @@ export function parseShareLink(raw: string): VpnProfile | null {
         }
       }
 
-      return {
+      return attachMeta({
         id: 'prof_' + Math.random().toString(36).substring(2, 9),
         name: tag,
         protocol: 'shadowsocks',
@@ -221,7 +243,7 @@ export function parseShareLink(raw: string): VpnProfile | null {
         password,
         method: method || '2022-blake3-aes-128-gcm',
         createdAt: Date.now(),
-      };
+      });
     } catch (e) {
       console.error('Failed to parse shadowsocks link:', e);
     }

@@ -13,18 +13,6 @@
   "tauri": {
     "allowlist": {
       "all": false,
-      "shell": {
-        "all": false,
-        "execute": false,
-        "sidecar": true,
-        "scope": [
-          {
-            "name": "bin/sing-box",
-            "sidecar": true,
-            "args": true
-          }
-        ]
-      },
       "window": {
         "all": false,
         "close": true,
@@ -49,11 +37,8 @@
         "icons/icon.ico"
       ],
       "resources": [
-        "bin/wintun.dll",
-        "bin/sing-box.exe"
-      ],
-      "externalBin": [
-        "bin/sing-box"
+        "embedded/wintun.dll",
+        "embedded/sing-box.exe"
       ],
       "windows": {
         "nsis": {

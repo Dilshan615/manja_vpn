@@ -39,8 +39,9 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       trimmed.includes('stop_vpn completed') ||
       trimmed.includes('probe succeeded') ||
       trimmed.includes('WinINet proxy settings') ||
-      trimmed.includes('127.0.0.1:2080') ||
-      trimmed.includes('127.0.0.1:9090') ||
+      trimmed.includes('127.0.0.1:') ||
+      trimmed.includes('Dynamic network initialized') ||
+      trimmed.includes('Pre-resolved gateway') ||
       trimmed.includes('IPC Listener Error') ||
       trimmed.includes('external_controller') ||
       trimmed.includes('check_proxy_connectivity')
@@ -96,10 +97,10 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             </div>
             <div>
               <h1 className="text-lg font-bold font-mono tracking-wider text-slate-100">
-                GATEWAY STATUS & CONSOLE [{sanitizedLogs.length}]
+                CONNECTION LOGS [{sanitizedLogs.length}]
               </h1>
               <p className="text-xs text-slate-400">
-                Connection status and essential system diagnostics
+                Live connection status and system events
               </p>
             </div>
           </div>
@@ -140,7 +141,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           <div className="flex items-center space-x-2">
             <Terminal className="w-4 h-4 text-emerald-400" />
             <h2 className="text-sm font-bold font-mono tracking-wider text-slate-100">
-              SING-BOX LOGS
+              CONNECTION LOGS
             </h2>
           </div>
           <div className="flex items-center space-x-2">

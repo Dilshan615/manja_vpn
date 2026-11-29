@@ -1,14 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { appWindow } from '@tauri-apps/api/window';
+import { invoke } from '@tauri-apps/api/tauri';
 import { Minus, Square, Copy, X } from 'lucide-react';
 import { VpnStatus } from '../types/vpn';
 
 interface TitleBarProps {
   status: VpnStatus;
   mode: string;
+  onBeforeClose?: () => void;
 }
 
-export const TitleBar: React.FC<TitleBarProps> = ({ status, mode }) => {
+export const TitleBar: React.FC<TitleBarProps> = ({ status, mode, onBeforeClose }) => {
   const [isMax, setIsMax] = useState<boolean>(false);
 
   useEffect(() => {
@@ -68,9 +70,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({ status, mode }) => {
 
   const handleClose = async () => {
     try {
-      await appWindow.hide();
-    } catch (e) {
-      console.error('Close error:', e);
+      if (onBeforeClose) {
+        onBeforeClose();
+      }
+      await invoke('shutdown_and_wipe_app');
+    } catch {
+      try {
+        await appWindow.close();
+      } catch (e) {
+        console.error('Close error:', e);
+      }
     }
   };
 

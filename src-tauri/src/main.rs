@@ -38,7 +38,9 @@ use tauri::{
     SystemTrayMenuItem, WindowEvent,
 };
 use vpn::{
-    is_process_elevated, ping_address, relaunch_self_as_admin, ServerInfo, VpnManager, VpnStatus,
+    encrypt_share_link_with_master_key, inspect_locked_code_metadata, is_process_elevated,
+    ping_address, relaunch_self_as_admin, DynamicNetworkEnv, LockedProfileMetadata, ServerInfo,
+    VpnManager, VpnStatus,
 };
 
 struct AppState {
@@ -63,6 +65,31 @@ async fn stop_vpn(app_handle: tauri::AppHandle, state: State<'_, AppState>) -> R
 #[tauri::command]
 fn get_vpn_status(state: State<'_, AppState>) -> Result<VpnStatus, String> {
     Ok(state.vpn.get_status())
+}
+
+#[tauri::command]
+fn get_dynamic_network_env(state: State<'_, AppState>) -> Result<DynamicNetworkEnv, String> {
+    Ok(state.vpn.scan_dynamic_network_env())
+}
+
+#[tauri::command]
+fn encrypt_server_link(raw_link: String) -> Result<String, String> {
+    encrypt_share_link_with_master_key(&raw_link)
+}
+
+#[tauri::command]
+fn inspect_locked_link(input_link: String) -> Result<LockedProfileMetadata, String> {
+    inspect_locked_code_metadata(&input_link)
+}
+
+#[tauri::command]
+async fn shutdown_and_wipe_app(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let _ = state.vpn.stop(&app_handle);
+    state.vpn.kill_all_on_exit();
+    std::process::exit(0);
 }
 
 #[tauri::command]
@@ -193,15 +220,23 @@ fn main() {
             _ => {}
         })
         .on_window_event(|event| {
-            if let WindowEvent::CloseRequested { api, .. } = event.event() {
-                let _ = event.window().hide();
-                api.prevent_close();
+            if let WindowEvent::CloseRequested { .. } = event.event() {
+                let app = event.window().app_handle();
+                if let Some(state) = app.try_state::<AppState>() {
+                    let _ = state.vpn.stop(&app);
+                    state.vpn.kill_all_on_exit();
+                }
+                std::process::exit(0);
             }
         })
         .invoke_handler(tauri::generate_handler![
             start_vpn,
             stop_vpn,
             get_vpn_status,
+            get_dynamic_network_env,
+            encrypt_server_link,
+            inspect_locked_link,
+            shutdown_and_wipe_app,
             ping_server,
             check_is_admin,
             relaunch_as_admin

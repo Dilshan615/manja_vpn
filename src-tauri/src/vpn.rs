@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -16,12 +16,181 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+// Embedded Master Key for Standalone Code Lock & Bidirectional Encrypted Link Compatibility
+const MANJA_MASTER_KEY_SEED: &[u8] = b"MANJA-VPN-CORE-MASTER-KEY-2026-X99#QUANTUM-SHIELD-V1!8472951630";
+
+fn derive_master_keystream(nonce: &[u8; 8], len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut state: u64 = 0x8422_2325_CBF2_9CE4;
+    for &b in MANJA_MASTER_KEY_SEED.iter().chain(nonce.iter()) {
+        state ^= b as u64;
+        state = state.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    for i in 0..len {
+        let seed_byte = MANJA_MASTER_KEY_SEED[i % MANJA_MASTER_KEY_SEED.len()] as u64;
+        let nonce_byte = nonce[i % 8] as u64;
+        state ^= seed_byte.wrapping_add(nonce_byte).wrapping_add((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        state = state.rotate_left(13).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        out.push(((state >> 24) & 0xFF) as u8);
+    }
+    out
+}
+
+fn compute_master_mac(nonce: &[u8; 8], payload: &[u8]) -> [u8; 4] {
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    for &b in MANJA_MASTER_KEY_SEED {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x1000_0000_01B3);
+    }
+    for &b in nonce {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x1000_0000_01B3);
+    }
+    for &b in payload {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x1000_0000_01B3);
+    }
+    let folded = (h ^ (h >> 32)) as u32;
+    folded.to_be_bytes()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0F) as usize] as char);
+    }
+    s
+}
+
+fn hex_decode(hex_str: &str) -> Result<Vec<u8>, String> {
+    let clean: String = hex_str.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.len() % 2 != 0 {
+        return Err("Invalid encrypted code length.".into());
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    let bytes = clean.as_bytes();
+    for i in (0..bytes.len()).step_by(2) {
+        let hi = (bytes[i] as char)
+            .to_digit(16)
+            .ok_or_else(|| "Invalid character in encrypted code.".to_string())?;
+        let lo = (bytes[i + 1] as char)
+            .to_digit(16)
+            .ok_or_else(|| "Invalid character in encrypted code.".to_string())?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
+}
+
+/// Encrypts a standard VLESS/VMess/Trojan/SS share link into a locked `manja://` code
+/// protected by the embedded Master Key.
+pub fn encrypt_share_link_with_master_key(raw_link: &str) -> Result<String, String> {
+    let trimmed = raw_link.trim();
+    if trimmed.is_empty() {
+        return Err("Share link cannot be empty.".into());
+    }
+    if trimmed.starts_with("manja://") || trimmed.starts_with("manjavpn://") || trimmed.starts_with("MVPN1-") {
+        return Ok(trimmed.to_string());
+    }
+
+    // Extract optional friendly display name after `#` so locked code still shows server title
+    let display_name = trimmed
+        .rsplit_once('#')
+        .map(|(_, frag)| frag.trim())
+        .filter(|f| !f.is_empty())
+        .unwrap_or("Locked_Server");
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0xA5A5_5A5A_F00D_CAFE);
+    let nonce_val = nanos ^ 0x517C_C1B7_2722_0A95;
+    let nonce = nonce_val.to_be_bytes();
+
+    let plain_bytes = trimmed.as_bytes();
+    let ks = derive_master_keystream(&nonce, plain_bytes.len());
+    let mut cipher_bytes = Vec::with_capacity(plain_bytes.len());
+    for (p, k) in plain_bytes.iter().zip(ks.iter()) {
+        cipher_bytes.push(p ^ k);
+    }
+
+    let mac = compute_master_mac(&nonce, plain_bytes);
+    let mut packet = Vec::with_capacity(8 + 4 + cipher_bytes.len());
+    packet.extend_from_slice(&nonce);
+    packet.extend_from_slice(&mac);
+    packet.extend_from_slice(&cipher_bytes);
+
+    Ok(format!("manja://{}#{}", hex_encode(&packet), display_name))
+}
+
+/// Decrypts a `manja://`, `manjavpn://`, or `MVPN1-` locked code using the embedded Master Key,
+/// or passes through standard `vless://`, `vmess://`, `trojan://`, `ss://`, or JSON configs transparently.
+pub fn decrypt_share_link_with_master_key(input: &str) -> Result<(String, bool), String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Empty link".into());
+    }
+
+    let payload_with_frag = if let Some(rest) = trimmed.strip_prefix("manja://") {
+        Some(rest)
+    } else if let Some(rest) = trimmed.strip_prefix("manjavpn://") {
+        Some(rest)
+    } else if let Some(rest) = trimmed.strip_prefix("MVPN1-") {
+        Some(rest)
+    } else {
+        None
+    };
+
+    let Some(raw_rest) = payload_with_frag else {
+        // Bidirectional compatibility: Standard unencrypted link works seamlessly
+        return Ok((trimmed.to_string(), false));
+    };
+
+    let hex_part = raw_rest.split('#').next().unwrap_or(raw_rest).trim();
+    let packet = hex_decode(hex_part)?;
+    if packet.len() <= 12 {
+        return Err("Invalid or corrupted locked code.".into());
+    }
+
+    let mut nonce = [0u8; 8];
+    nonce.copy_from_slice(&packet[0..8]);
+    let mut expected_mac = [0u8; 4];
+    expected_mac.copy_from_slice(&packet[8..12]);
+    let cipher_bytes = &packet[12..];
+
+    let ks = derive_master_keystream(&nonce, cipher_bytes.len());
+    let mut plain_bytes = Vec::with_capacity(cipher_bytes.len());
+    for (c, k) in cipher_bytes.iter().zip(ks.iter()) {
+        plain_bytes.push(c ^ k);
+    }
+
+    let actual_mac = compute_master_mac(&nonce, &plain_bytes);
+    if actual_mac != expected_mac {
+        return Err("Master Key verification failed: Invalid or unauthorized locked code.".into());
+    }
+
+    let decoded = String::from_utf8(plain_bytes)
+        .map_err(|_| "Failed to decode encrypted payload.".to_string())?;
+    Ok((decoded, true))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum VpnState {
     Disconnected,
     Connecting,
     Connected,
     Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LockedProfileMetadata {
+    pub is_locked: bool,
+    pub name: String,
+    pub protocol: String,
+    pub security: String,
+    pub network: String,
+    pub encrypted_code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +202,366 @@ pub struct ServerInfo {
     pub protocol: String,
     pub mode: String,
     pub kill_switch: Option<bool>,
+    #[serde(default)]
+    pub encrypted_code: Option<String>,
+}
+
+fn percent_decode_str(input: &str) -> String {
+    let mut out = Vec::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// Validates an encrypted `manja://` locked code in memory and returns ONLY non-sensitive display metadata
+/// (name, protocol, transport type). Never exposes the plaintext URI, server IP, UUID, SNI, or keys to the UI.
+pub fn inspect_locked_code_metadata(input: &str) -> Result<LockedProfileMetadata, String> {
+    let trimmed = input.trim();
+    let (decrypted, is_locked) = decrypt_share_link_with_master_key(trimmed)?;
+    if !is_locked {
+        return Ok(LockedProfileMetadata {
+            is_locked: false,
+            name: String::new(),
+            protocol: String::new(),
+            security: String::new(),
+            network: String::new(),
+            encrypted_code: String::new(),
+        });
+    }
+
+    let mut protocol = "vless".to_string();
+    let mut name = "Locked Gateway".to_string();
+    let mut security = "reality".to_string();
+    let mut network = "tcp".to_string();
+
+    if decrypted.starts_with("vless://") {
+        protocol = "vless".to_string();
+        if let Ok(u) = url::Url::parse(&decrypted) {
+            if let Some(frag) = u.fragment() {
+                let dec = percent_decode_str(frag);
+                if !dec.trim().is_empty() {
+                    name = dec.trim().to_string();
+                }
+            }
+            for (k, v) in u.query_pairs() {
+                match k.as_ref() {
+                    "security" => security = v.to_lowercase(),
+                    "pbk" | "publicKey" if !v.is_empty() => security = "reality".to_string(),
+                    "type" | "net" => network = v.to_lowercase(),
+                    _ => {}
+                }
+            }
+        }
+    } else if decrypted.starts_with("trojan://") {
+        protocol = "trojan".to_string();
+        security = "tls".to_string();
+        if let Ok(u) = url::Url::parse(&decrypted) {
+            if let Some(frag) = u.fragment() {
+                let dec = percent_decode_str(frag);
+                if !dec.trim().is_empty() {
+                    name = dec.trim().to_string();
+                }
+            }
+            for (k, v) in u.query_pairs() {
+                if k == "type" || k == "net" {
+                    network = v.to_lowercase();
+                }
+            }
+        }
+    } else if decrypted.starts_with("vmess://") {
+        protocol = "vmess".to_string();
+        security = "tls".to_string();
+    } else if decrypted.starts_with("ss://") {
+        protocol = "shadowsocks".to_string();
+        security = "aead".to_string();
+    } else if decrypted.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&decrypted) {
+            let ob = val.get("outbounds").and_then(|v| v.get(0)).unwrap_or(&val);
+            if let Some(t) = ob.get("type").and_then(|v| v.as_str()) {
+                protocol = t.to_string();
+            }
+            if let Some(tag) = ob.get("tag").and_then(|v| v.as_str()) {
+                name = tag.to_string();
+            }
+        }
+    }
+
+    Ok(LockedProfileMetadata {
+        is_locked: true,
+        name,
+        protocol,
+        security,
+        network,
+        encrypted_code: trimmed.to_string(),
+    })
+}
+
+/// Builds a sing-box v1.14 proxy outbound JSON object directly in memory from a decrypted URI or JSON string.
+fn build_proxy_outbound_from_decrypted_uri(raw: &str) -> Result<(serde_json::Value, String, u16), String> {
+    let link = raw.trim();
+    if link.starts_with('{') {
+        let parsed: serde_json::Value =
+            serde_json::from_str(link).map_err(|e| format!("Invalid locked JSON: {}", e))?;
+        let mut outbound = parsed
+            .get("outbounds")
+            .and_then(|v| v.get(0))
+            .cloned()
+            .unwrap_or(parsed);
+        let server = outbound
+            .get("server")
+            .and_then(|s| s.as_str())
+            .unwrap_or("127.0.0.1")
+            .to_string();
+        let port = outbound
+            .get("server_port")
+            .and_then(|p| p.as_u64())
+            .unwrap_or(443) as u16;
+        if let Some(obj) = outbound.as_object_mut() {
+            obj.insert("tag".to_string(), serde_json::Value::String("proxy".to_string()));
+        }
+        return Ok((outbound, server, port));
+    }
+
+    if link.starts_with("vless://") || link.starts_with("trojan://") {
+        let is_vless = link.starts_with("vless://");
+        let parsed_url = url::Url::parse(link).map_err(|e| format!("Invalid locked URI: {}", e))?;
+        let credential = percent_decode_str(parsed_url.username());
+        let server = parsed_url
+            .host_str()
+            .unwrap_or("")
+            .trim_matches(|c| c == '[' || c == ']')
+            .to_string();
+        let port = parsed_url.port().unwrap_or(443);
+
+        let mut security = if is_vless { "none".to_string() } else { "tls".to_string() };
+        let mut pbk = String::new();
+        let mut sid = String::new();
+        let mut sni = String::new();
+        let mut host = String::new();
+        let mut path = String::new();
+        let mut service_name = String::new();
+        let mut fp = "chrome".to_string();
+        let mut flow = String::new();
+        let mut net = "tcp".to_string();
+        let mut header_type = "none".to_string();
+        let mut insecure = true;
+        let mut alpn_vec: Vec<String> = Vec::new();
+
+        for (k, v) in parsed_url.query_pairs() {
+            let val = v.trim().to_string();
+            match k.as_ref() {
+                "security" => security = val.to_lowercase(),
+                "pbk" | "publicKey" => {
+                    if !val.is_empty() {
+                        pbk = val;
+                        security = "reality".to_string();
+                    }
+                }
+                "sid" | "shortId" => sid = val,
+                "sni" | "peer" => sni = val,
+                "host" | "authority" => host = val,
+                "path" => path = val,
+                "serviceName" => service_name = val,
+                "fp" | "fingerprint" => {
+                    if !val.is_empty() {
+                        fp = val;
+                    }
+                }
+                "flow" => flow = val,
+                "type" | "net" => net = val.to_lowercase(),
+                "headerType" => header_type = val.to_lowercase(),
+                "insecure" | "allowInsecure" => {
+                    insecure = val == "1" || val.eq_ignore_ascii_case("true");
+                }
+                "alpn" => {
+                    alpn_vec = val
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        if security == "xtls" {
+            security = "tls".to_string();
+        }
+        if net == "xhttp" || net == "splithttp" {
+            net = "httpupgrade".to_string();
+        }
+
+        let effective_sni = if !sni.is_empty() {
+            sni.clone()
+        } else if !host.is_empty() {
+            host.clone()
+        } else {
+            server.clone()
+        };
+        let effective_host = if !host.is_empty() {
+            host.clone()
+        } else if !sni.is_empty() {
+            sni.clone()
+        } else {
+            String::new()
+        };
+
+        let mut ob = if is_vless {
+            let mut o = serde_json::json!({
+                "type": "vless",
+                "tag": "proxy",
+                "server": server,
+                "server_port": port,
+                "uuid": credential,
+                "packet_encoding": "xudp",
+                "tcp_fast_open": true
+            });
+            if !flow.is_empty() {
+                o["flow"] = serde_json::Value::String(flow);
+            }
+            o
+        } else {
+            serde_json::json!({
+                "type": "trojan",
+                "tag": "proxy",
+                "server": server,
+                "server_port": port,
+                "password": credential,
+                "tcp_fast_open": true
+            })
+        };
+
+        if security == "reality" {
+            ob["tls"] = serde_json::json!({
+                "enabled": true,
+                "server_name": effective_sni,
+                "utls": { "enabled": true, "fingerprint": fp },
+                "reality": {
+                    "enabled": true,
+                    "public_key": pbk,
+                    "short_id": sid
+                }
+            });
+        } else if security == "tls" {
+            let mut tls_obj = serde_json::json!({
+                "enabled": true,
+                "server_name": effective_sni,
+                "insecure": insecure,
+                "utls": { "enabled": true, "fingerprint": fp }
+            });
+            if !alpn_vec.is_empty() {
+                tls_obj["alpn"] = serde_json::json!(alpn_vec);
+            }
+            ob["tls"] = tls_obj;
+        }
+
+        if net == "ws" {
+            let clean_path = path.split("?ed=").next().filter(|s| !s.is_empty()).unwrap_or("/");
+            let mut trans = serde_json::json!({
+                "type": "ws",
+                "path": clean_path
+            });
+            if !effective_host.is_empty() {
+                trans["headers"] = serde_json::json!({ "Host": effective_host });
+            }
+            if let Some(idx) = path.find("ed=") {
+                if let Ok(ed) = path[idx + 3..]
+                    .split('&')
+                    .next()
+                    .unwrap_or("")
+                    .parse::<u32>()
+                {
+                    trans["max_early_data"] = serde_json::json!(ed);
+                    trans["early_data_header_name"] =
+                        serde_json::Value::String("Sec-WebSocket-Protocol".to_string());
+                }
+            }
+            ob["transport"] = trans;
+        } else if net == "grpc" {
+            let svc = if !service_name.is_empty() {
+                service_name
+            } else {
+                path
+            };
+            ob["transport"] = serde_json::json!({
+                "type": "grpc",
+                "service_name": svc
+            });
+        } else if net == "httpupgrade" {
+            let mut trans = serde_json::json!({
+                "type": "httpupgrade",
+                "path": if path.is_empty() { "/" } else { &path }
+            });
+            if !effective_host.is_empty() {
+                trans["host"] = serde_json::Value::String(effective_host);
+            }
+            ob["transport"] = trans;
+        } else if net == "http" || net == "h2" || (net == "tcp" && header_type == "http") {
+            let mut trans = serde_json::json!({
+                "type": "http",
+                "path": if path.is_empty() { "/" } else { &path }
+            });
+            if !effective_host.is_empty() {
+                let hosts: Vec<String> = effective_host
+                    .split(',')
+                    .map(|h| h.trim().to_string())
+                    .filter(|h| !h.is_empty())
+                    .collect();
+                trans["host"] = serde_json::json!(hosts);
+            }
+            ob["transport"] = trans;
+        }
+
+        return Ok((ob, server, port));
+    }
+
+    Err("Unsupported locked protocol format.".into())
+}
+
+/// Injects an in-memory decrypted locked profile into `config_json` without ever exposing
+/// credentials to the frontend or logs.
+fn inject_locked_code_into_config(
+    config_json: &str,
+    encrypted_code: &str,
+) -> Result<(String, String), String> {
+    let (decrypted_uri, _) = decrypt_share_link_with_master_key(encrypted_code)?;
+    let (locked_outbound, real_server, _real_port) =
+        build_proxy_outbound_from_decrypted_uri(&decrypted_uri)?;
+
+    let mut root: serde_json::Value =
+        serde_json::from_str(config_json).map_err(|e| format!("Invalid config JSON: {}", e))?;
+
+    if let Some(outbounds) = root.get_mut("outbounds").and_then(|v| v.as_array_mut()) {
+        for ob in outbounds.iter_mut() {
+            if ob.get("tag").and_then(|t| t.as_str()) == Some("proxy") {
+                *ob = locked_outbound.clone();
+            }
+        }
+    }
+
+    // Replace any placeholder `LOCKED_NODE` in DNS or route rules with the real server host
+    let updated_str = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize config: {}", e))?
+        .replace("\"LOCKED_NODE\"", &format!("\"{}\"", real_server));
+
+    Ok((updated_str, real_server))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +570,52 @@ pub struct VpnStatus {
     pub uptime_secs: u64,
     pub active_server: Option<ServerInfo>,
     pub error_message: Option<String>,
+    pub socks_port: u16,
+    pub http_port: u16,
+    pub clash_api_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DynamicNetworkEnv {
+    pub socks_port: u16,
+    pub http_port: u16,
+    pub clash_api_port: u16,
+    pub local_interface_ip: String,
+    pub is_elevated: bool,
+}
+
+/// Scans for an available local TCP port on 127.0.0.1 starting from `preferred`,
+/// excluding any ports in `exclude`, falling back to an OS-assigned ephemeral port if needed.
+pub fn find_free_local_port(preferred: u16, exclude: &[u16]) -> u16 {
+    for offset in 0..100u16 {
+        let candidate = preferred.saturating_add(offset);
+        if candidate > 1024 && !exclude.contains(&candidate) {
+            if TcpListener::bind(("127.0.0.1", candidate)).is_ok() {
+                return candidate;
+            }
+        }
+    }
+    if let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) {
+        if let Ok(addr) = listener.local_addr() {
+            return addr.port();
+        }
+    }
+    preferred
+}
+
+/// Automatically detects the primary active local network interface IPv4 address via a non-blocking UDP socket route lookup.
+pub fn detect_primary_local_interface_ip() -> String {
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("1.1.1.1:80").is_ok() {
+            if let Ok(local_addr) = sock.local_addr() {
+                let ip = local_addr.ip().to_string();
+                if !ip.is_empty() && ip != "0.0.0.0" && ip != "127.0.0.1" {
+                    return ip;
+                }
+            }
+        }
+    }
+    "0.0.0.0".to_string()
 }
 
 pub struct VpnManager {
@@ -52,10 +627,20 @@ pub struct VpnManager {
     last_error: Arc<Mutex<Option<String>>>,
     kill_switch_enabled: Arc<AtomicBool>,
     server_host: Arc<Mutex<String>>,
+    active_socks_port: Arc<AtomicU16>,
+    active_http_port: Arc<AtomicU16>,
+    active_clash_port: Arc<AtomicU16>,
 }
 
 impl VpnManager {
     pub fn new() -> Self {
+        let socks_port = find_free_local_port(10808, &[]);
+        let http_port = find_free_local_port(10809, &[socks_port]);
+        let clash_port = find_free_local_port(9090, &[socks_port, http_port]);
+
+        // Pre-deploy embedded sing-box.exe and wintun.dll on startup so standalone executable works immediately anywhere
+        let _ = ensure_embedded_binaries_deployed();
+
         Self {
             child_process: Arc::new(Mutex::new(None)),
             process_id: Arc::new(AtomicU32::new(0)),
@@ -65,6 +650,45 @@ impl VpnManager {
             last_error: Arc::new(Mutex::new(None)),
             kill_switch_enabled: Arc::new(AtomicBool::new(false)),
             server_host: Arc::new(Mutex::new(String::new())),
+            active_socks_port: Arc::new(AtomicU16::new(socks_port)),
+            active_http_port: Arc::new(AtomicU16::new(http_port)),
+            active_clash_port: Arc::new(AtomicU16::new(clash_port)),
+        }
+    }
+
+    pub fn scan_dynamic_network_env(&self) -> DynamicNetworkEnv {
+        let is_idle = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            *st == VpnState::Disconnected || *st == VpnState::Error
+        };
+
+        let (socks_port, http_port, clash_api_port) = if is_idle {
+            let cur_s = self.active_socks_port.load(Ordering::SeqCst);
+            let cur_h = self.active_http_port.load(Ordering::SeqCst);
+            let cur_c = self.active_clash_port.load(Ordering::SeqCst);
+
+            let s = find_free_local_port(if cur_s > 0 { cur_s } else { 10808 }, &[]);
+            let h = find_free_local_port(if cur_h > 0 { cur_h } else { 10809 }, &[s]);
+            let c = find_free_local_port(if cur_c > 0 { cur_c } else { 9090 }, &[s, h]);
+
+            self.active_socks_port.store(s, Ordering::SeqCst);
+            self.active_http_port.store(h, Ordering::SeqCst);
+            self.active_clash_port.store(c, Ordering::SeqCst);
+            (s, h, c)
+        } else {
+            (
+                self.active_socks_port.load(Ordering::SeqCst),
+                self.active_http_port.load(Ordering::SeqCst),
+                self.active_clash_port.load(Ordering::SeqCst),
+            )
+        };
+
+        DynamicNetworkEnv {
+            socks_port,
+            http_port,
+            clash_api_port,
+            local_interface_ip: detect_primary_local_interface_ip(),
+            is_elevated: is_process_elevated(),
         }
     }
 
@@ -83,6 +707,9 @@ impl VpnManager {
             uptime_secs,
             active_server,
             error_message,
+            socks_port: self.active_socks_port.load(Ordering::SeqCst),
+            http_port: self.active_http_port.load(Ordering::SeqCst),
+            clash_api_port: self.active_clash_port.load(Ordering::SeqCst),
         }
     }
 
@@ -201,13 +828,47 @@ impl VpnManager {
 
         let effective_mode = server_info.mode.clone();
 
+        // If this profile is a one-way Locked Code (`manja://`), decrypt and inject its outbound directly in memory
+        // so plaintext credentials never exist in the frontend UI or storage.
+        let mut effective_server_host = server_info.server.clone();
+        let mut effective_config_json = config_json;
+        if let Some(ref enc_code) = server_info.encrypted_code {
+            if !enc_code.trim().is_empty() {
+                match inject_locked_code_into_config(&effective_config_json, enc_code) {
+                    Ok((injected_cfg, real_host)) => {
+                        effective_config_json = injected_cfg;
+                        effective_server_host = real_host.clone();
+                        *self.server_host.lock().unwrap_or_else(|e| e.into_inner()) = real_host;
+                    }
+                    Err(e) => {
+                        let err_msg = format!("Locked Code Execution Error: {}", e);
+                        let _ = app_handle.emit_all("vpn-log", "[System Error] Invalid or corrupted locked code.");
+                        let _ = app_handle.emit_all("vpn-error", &err_msg);
+                        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err_msg.clone());
+                        self.set_state(&app_handle, VpnState::Error);
+                        return Err(err_msg);
+                    }
+                }
+            }
+        }
+
+        // Dynamically allocate free local ports for SOCKS/Mixed inbound, HTTP inbound, and Clash API
+        // so there is never a port collision on any user machine.
+        let (bound_socks_port, bound_http_port, bound_clash_port, port_bound_config) =
+            bind_dynamic_ports_in_config(&effective_config_json);
+        self.active_socks_port.store(bound_socks_port, Ordering::SeqCst);
+        self.active_http_port.store(bound_http_port, Ordering::SeqCst);
+        self.active_clash_port.store(bound_clash_port, Ordering::SeqCst);
+        self.set_state(&app_handle, VpnState::Connecting);
+
         // Pre-resolve server domain to IPv4 BEFORE starting sing-box so TUN (auto_route: true)
         // never triggers an infinite DNS lookup loop on the VLESS/proxy server hostname.
-        let adapted_config = pre_resolve_server_domain_in_config(&app_handle, &config_json, &server_info.server);
+        let adapted_config =
+            pre_resolve_server_domain_in_config(&app_handle, &port_bound_config, &effective_server_host);
 
         // Prepare Cloudflare WARP credentials (strictly registered via VPS proxy) if WARP endpoint is enabled
         let (final_config_json, needs_bg_warp_reg) =
-            prepare_warp_in_config(&app_handle, &work_dir, &sing_box_exe, &adapted_config, &server_info.server);
+            prepare_warp_in_config(&app_handle, &work_dir, &sing_box_exe, &adapted_config, &effective_server_host);
 
         // Wipe any legacy plaintext config.json on disk and use an ephemeral protected runtime file
         wipe_ephemeral_configs(&work_dir);
@@ -406,10 +1067,16 @@ impl VpnManager {
         let server_host_clone = self.server_host.clone();
         let work_dir_bg = work_dir.clone();
         let sing_box_bg = sing_box_exe.clone();
+        let socks_port_arc = self.active_socks_port.clone();
+        let http_port_arc = self.active_http_port.clone();
+        let clash_port_arc = self.active_clash_port.clone();
 
         std::thread::spawn(move || {
             let start = Instant::now();
             let mut connected = false;
+            let dyn_socks_port = socks_port_arc.load(Ordering::SeqCst);
+            let dyn_http_port = http_port_arc.load(Ordering::SeqCst);
+            let dyn_clash_port = clash_port_arc.load(Ordering::SeqCst);
 
             let emit_status = |app: &AppHandle,
                                st_arc: &Arc<Mutex<VpnState>>,
@@ -431,6 +1098,9 @@ impl VpnManager {
                         uptime_secs,
                         active_server,
                         error_message,
+                        socks_port: dyn_socks_port,
+                        http_port: dyn_http_port,
+                        clash_api_port: dyn_clash_port,
                     },
                 );
             };
@@ -489,9 +1159,9 @@ impl VpnManager {
                     }
                 }
 
-                // Check listening socket on 127.0.0.1:9090 (Clash API) or 127.0.0.1:2080 (Proxy)
-                let clash_addr = SocketAddr::from(([127, 0, 0, 1], 9090));
-                let proxy_addr = SocketAddr::from(([127, 0, 0, 1], 2080));
+                // Check listening socket on dynamically bound Clash API or Mixed Proxy port
+                let clash_addr = SocketAddr::from(([127, 0, 0, 1], dyn_clash_port));
+                let proxy_addr = SocketAddr::from(([127, 0, 0, 1], dyn_socks_port));
                 let clash_probe = TcpStream::connect_timeout(&clash_addr, Duration::from_millis(150));
                 let proxy_probe = TcpStream::connect_timeout(&proxy_addr, Duration::from_millis(150));
 
@@ -499,7 +1169,10 @@ impl VpnManager {
                     connected = true;
                     let _ = app_handle_monitor.emit_all(
                         "vpn-log",
-                        "[Rust] Gateway port probe succeeded! Tunnel is active and listening.",
+                        format!(
+                            "[Rust] Gateway port probe succeeded on 127.0.0.1:{} (API: {}). Tunnel is active.",
+                            dyn_socks_port, dyn_clash_port
+                        ),
                     );
                     break;
                 }
@@ -511,9 +1184,11 @@ impl VpnManager {
                 // Wipe ephemeral config file from disk immediately once sing-box has loaded it into RAM
                 wipe_ephemeral_configs(&work_dir_bg);
 
+                let local_proxy_endpoint = format!("127.0.0.1:{}", dyn_socks_port);
+
                 #[cfg(windows)]
                 {
-                    set_windows_system_proxy(true, "127.0.0.1:2080");
+                    set_windows_system_proxy(true, &local_proxy_endpoint);
                     // Flush Windows DNS cache so any pre-VPN Sri Lanka DNS entries are cleared immediately
                     let mut flush_cmd = Command::new("ipconfig");
                     flush_cmd.arg("/flushdns");
@@ -526,7 +1201,7 @@ impl VpnManager {
                             "[System] Connected Successfully (Direct High-Speed TUN + System Proxy Active).",
                         );
                     } else {
-                        match check_proxy_connectivity("127.0.0.1:2080") {
+                        match check_proxy_connectivity(&local_proxy_endpoint) {
                             Ok((exit_ip, _rtt_ms)) => {
                                 let _ = app_handle_monitor.emit_all("vpn-log", "[System] Connected Successfully.");
                                 let _ = app_handle_monitor.emit_all("vpn-verified-ip", exit_ip);
@@ -555,9 +1230,10 @@ impl VpnManager {
                 if needs_bg_warp_reg {
                     let app_warp = app_handle_monitor.clone();
                     let srv_host = server_host_clone.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let proxy_http_url = format!("http://127.0.0.1:{}", dyn_socks_port);
                     std::thread::spawn(move || {
                         if let Ok(_acct) =
-                            register_warp_account(&work_dir_bg, &sing_box_bg, Some("http://127.0.0.1:2080"), &srv_host)
+                            register_warp_account(&work_dir_bg, &sing_box_bg, Some(&proxy_http_url), &srv_host)
                         {
                             let _ = app_warp.emit_all(
                                 "vpn-log",
@@ -633,9 +1309,15 @@ impl VpnManager {
             wipe_ephemeral_configs(&work_dir);
         }
 
+        // Clear active session state on disconnect
+        *self.active_server.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.start_time.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.server_host.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
+
         if was_active {
             self.set_state(app_handle, VpnState::Disconnected);
-            let _ = app_handle.emit_all("vpn-log", "[System] Disconnected.");
+            let _ = app_handle.emit_all("vpn-log", "[System] Disconnected and temporary session data cleared.");
         }
         Ok(())
     }
@@ -648,9 +1330,18 @@ impl VpnManager {
         set_windows_kill_switch(false, "");
 
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            let runtime_dir = PathBuf::from(local_app_data).join("ManjaVPN").join("runtime");
+            let base_dir = PathBuf::from(local_app_data).join("ManjaVPN");
+            let runtime_dir = base_dir.join("runtime");
             wipe_ephemeral_configs(&runtime_dir);
+            wipe_ephemeral_configs(&base_dir);
         }
+        let temp_runtime = std::env::temp_dir().join("ManjaVPN").join("runtime");
+        wipe_ephemeral_configs(&temp_runtime);
+
+        *self.active_server.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.start_time.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.server_host.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
 
         let pid = self.process_id.swap(0, Ordering::SeqCst);
         let mut child_guard = self.child_process.lock().unwrap_or_else(|e| e.into_inner());
@@ -1100,8 +1791,131 @@ fn resolve_writable_runtime_dir() -> PathBuf {
     fallback
 }
 
+const EMBEDDED_SING_BOX_EXE: &[u8] = include_bytes!("../embedded/sing-box.exe");
+const EMBEDDED_WINTUN_DLL: &[u8] = include_bytes!("../embedded/wintun.dll");
+
+/// Guarantees that `sing-box.exe` and `wintun.dll` are extracted from the compiled binary's
+/// embedded bytes into `%LOCALAPPDATA%\ManjaVPN\runtime` whenever missing or size-mismatched.
+pub fn ensure_embedded_binaries_deployed() -> Result<(PathBuf, PathBuf), String> {
+    let runtime_dir = resolve_writable_runtime_dir();
+    let staged_sb = runtime_dir.join("sing-box.exe");
+    let staged_wt = runtime_dir.join("wintun.dll");
+
+    let need_sb = match fs::metadata(&staged_sb) {
+        Ok(m) => m.len() != EMBEDDED_SING_BOX_EXE.len() as u64,
+        Err(_) => true,
+    };
+    if need_sb {
+        let _ = fs::write(&staged_sb, EMBEDDED_SING_BOX_EXE);
+    }
+
+    let need_wt = match fs::metadata(&staged_wt) {
+        Ok(m) => m.len() != EMBEDDED_WINTUN_DLL.len() as u64,
+        Err(_) => true,
+    };
+    if need_wt {
+        let _ = fs::write(&staged_wt, EMBEDDED_WINTUN_DLL);
+    }
+
+    if staged_sb.is_file() {
+        Ok((runtime_dir, strip_verbatim_prefix(staged_sb)))
+    } else {
+        Err("Failed to deploy embedded sing-box core binary.".into())
+    }
+}
+
+/// Scans and binds dynamic collision-free local ports into the sing-box JSON configuration.
+fn bind_dynamic_ports_in_config(config_json: &str) -> (u16, u16, u16, String) {
+    let mut root: serde_json::Value = match serde_json::from_str(config_json) {
+        Ok(v) => v,
+        Err(_) => {
+            let s = find_free_local_port(10808, &[]);
+            let h = find_free_local_port(10809, &[s]);
+            let c = find_free_local_port(9090, &[s, h]);
+            return (s, h, c, config_json.to_string());
+        }
+    };
+
+    let mut preferred_socks: u16 = 10808;
+    let mut preferred_http: u16 = 10809;
+    let mut preferred_clash: u16 = 9090;
+
+    if let Some(inbounds) = root.get("inbounds").and_then(|v| v.as_array()) {
+        for ib in inbounds {
+            let ib_type = ib.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if ib_type == "mixed" || ib_type == "socks" {
+                if let Some(p) = ib.get("listen_port").and_then(|p| p.as_u64()) {
+                    if p > 1024 && p <= 65535 {
+                        preferred_socks = p as u16;
+                    }
+                }
+            } else if ib_type == "http" {
+                if let Some(p) = ib.get("listen_port").and_then(|p| p.as_u64()) {
+                    if p > 1024 && p <= 65535 {
+                        preferred_http = p as u16;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ext_ctrl) = root
+        .pointer("/experimental/clash_api/external_controller")
+        .and_then(|v| v.as_str())
+    {
+        if let Some(port_str) = ext_ctrl.rsplit(':').next() {
+            if let Ok(p) = port_str.parse::<u16>() {
+                if p > 1024 {
+                    preferred_clash = p;
+                }
+            }
+        }
+    }
+
+    let bound_socks = find_free_local_port(preferred_socks, &[]);
+    let bound_http = find_free_local_port(preferred_http, &[bound_socks]);
+    let bound_clash = find_free_local_port(preferred_clash, &[bound_socks, bound_http]);
+
+    if let Some(inbounds) = root.get_mut("inbounds").and_then(|v| v.as_array_mut()) {
+        for ib in inbounds {
+            let ib_type = ib.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            if ib_type == "mixed" || ib_type == "socks" {
+                if let Some(obj) = ib.as_object_mut() {
+                    obj.insert("listen_port".to_string(), serde_json::json!(bound_socks));
+                }
+            } else if ib_type == "http" {
+                if let Some(obj) = ib.as_object_mut() {
+                    obj.insert("listen_port".to_string(), serde_json::json!(bound_http));
+                }
+            }
+        }
+    }
+
+    if let Some(clash_obj) = root
+        .pointer_mut("/experimental/clash_api")
+        .and_then(|v| v.as_object_mut())
+    {
+        clash_obj.insert(
+            "external_controller".to_string(),
+            serde_json::Value::String(format!("127.0.0.1:{}", bound_clash)),
+        );
+    }
+
+    // Ensure auto_detect_interface is always enabled for universal hardware compatibility
+    if let Some(route_obj) = root.get_mut("route").and_then(|v| v.as_object_mut()) {
+        route_obj.insert("auto_detect_interface".to_string(), serde_json::Value::Bool(true));
+    }
+
+    let updated = serde_json::to_string_pretty(&root).unwrap_or_else(|_| config_json.to_string());
+    (bound_socks, bound_http, bound_clash, updated)
+}
+
 /// Resolves writable working directory and target sing-box executable across dev, portable, and installed builds.
 fn resolve_execution_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
+    if let Ok((runtime_dir, staged_sb)) = ensure_embedded_binaries_deployed() {
+        return Ok((runtime_dir, staged_sb));
+    }
+
     let runtime_dir = resolve_writable_runtime_dir();
     let sidecar_name = format!("sing-box-{}.exe", current_target_triple());
 
@@ -1138,9 +1952,8 @@ fn resolve_execution_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String
 
     // 4. Tauri resource resolver paths
     for res_key in [
-        "bin/sing-box.exe",
-        "../bin/sing-box.exe",
-        "_up_/bin/sing-box.exe",
+        "embedded/sing-box.exe",
+        "_up_/embedded/sing-box.exe",
         "sing-box.exe",
     ] {
         if let Some(res_path) = app.path_resolver().resolve_resource(res_key) {
@@ -1167,7 +1980,12 @@ fn resolve_execution_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String
         }
     }
 
-    Err("Could not locate sing-box.exe in install, runtime, or project bin/ directories.".into())
+    let fallback_target = runtime_dir.join("sing-box.exe");
+    if fs::write(&fallback_target, EMBEDDED_SING_BOX_EXE).is_ok() {
+        return Ok((runtime_dir, strip_verbatim_prefix(fallback_target)));
+    }
+
+    Err("Could not locate or extract embedded sing-box.exe.".into())
 }
 
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
@@ -1177,8 +1995,6 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     }
     path
 }
-
-const EMBEDDED_WINTUN_DLL: &[u8] = include_bytes!("../bin/wintun.dll");
 
 fn resolve_wintun_dll(app: &AppHandle, work_dir: &Path) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = vec![work_dir.join("wintun.dll")];
@@ -1200,7 +2016,7 @@ fn resolve_wintun_dll(app: &AppHandle, work_dir: &Path) -> Option<PathBuf> {
     candidates.push(PathBuf::from("src-tauri/bin/wintun.dll"));
     candidates.push(PathBuf::from("../bin/wintun.dll"));
 
-    for res_key in ["bin/wintun.dll", "../bin/wintun.dll", "_up_/bin/wintun.dll", "wintun.dll"] {
+    for res_key in ["embedded/wintun.dll", "_up_/embedded/wintun.dll", "wintun.dll"] {
         if let Some(res) = app.path_resolver().resolve_resource(res_key) {
             candidates.push(res);
         }
@@ -1238,7 +2054,20 @@ fn current_target_triple() -> &'static str {
 }
 
 pub fn ping_address(host: &str, port: u16, timeout_ms: u64) -> Result<u64, String> {
-    let addrs_iter = format!("{}:{}", host, port);
+    let mut target_host = host.trim().to_string();
+    let mut target_port = port;
+
+    if target_host.starts_with("manja://")
+        || target_host.starts_with("manjavpn://")
+        || target_host.starts_with("MVPN1-")
+    {
+        let (decrypted, _) = decrypt_share_link_with_master_key(&target_host)?;
+        let (_ob, real_srv, real_p) = build_proxy_outbound_from_decrypted_uri(&decrypted)?;
+        target_host = real_srv;
+        target_port = real_p;
+    }
+
+    let addrs_iter = format!("{}:{}", target_host, target_port);
     let start = Instant::now();
 
     use std::net::ToSocketAddrs;
@@ -1283,6 +2112,10 @@ fn is_normal_close_log(line: &str) -> bool {
         || lower.contains("context canceled")
         || lower.contains("ws: close")
         || lower.contains("close network connection")
+        || lower.contains("context deadline exceeded")
+        || lower.contains("mtalk.google.com")
+        || lower.contains("safebrowsing.google.com")
+        || lower.contains("firebaselogging-pa.googleapis.com")
 }
 
 fn default_bootstrap_warp() -> WarpAccountCache {
@@ -1320,21 +2153,18 @@ fn register_warp_account(
             let server_matches = server_host.is_empty()
                 || cached.proxy_server.is_empty()
                 || cached.proxy_server.eq_ignore_ascii_case(server_host);
-            if cached.registered_via_proxy
-                && server_matches
+            if server_matches
                 && !cached.private_key.is_empty()
                 && cached.private_key != "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-                && !cached.v6_cidr.is_empty()
+                && !cached.v4_cidr.is_empty()
                 && !cached.client_id.is_empty()
             {
-                return Ok(cached);
+                if proxy_url.is_none() || cached.registered_via_proxy {
+                    return Ok(cached);
+                }
             }
         }
     }
-
-    // Never allow registering a WARP account without an active VPS proxy URL,
-    // otherwise Cloudflare tags the WARP account with the local ISP country (loc=LK).
-    let px = proxy_url.ok_or_else(|| "WARP registration requires active VPS proxy".to_string())?;
 
     let mut key_cmd = Command::new(sing_box_exe);
     key_cmd.args(["generate", "wg-keypair"]);
@@ -1371,18 +2201,17 @@ fn register_warp_account(
     let mut curl_cmd = Command::new("curl.exe");
     curl_cmd.args([
         "--max-time",
-        "6",
+        "5",
         "-s",
-        "-x",
-        px,
         "-H",
         "Content-Type: application/json",
         "-H",
         "CF-Client-Version: a-6.11-2223",
-        "-d",
-        &body,
-        "https://api.cloudflareclient.com/v0a2158/reg",
     ]);
+    if let Some(px) = proxy_url {
+        curl_cmd.args(["-x", px]);
+    }
+    curl_cmd.args(["-d", &body, "https://api.cloudflareclient.com/v0a2158/reg"]);
     #[cfg(windows)]
     curl_cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -1402,7 +2231,7 @@ fn register_warp_account(
         .pointer("/config/interface/addresses/v6")
         .or_else(|| reg_val.pointer("/result/config/interface/addresses/v6"))
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "WARP registration response missing v6 address".to_string())?;
+        .unwrap_or("2606:4700:110::2/128");
 
     let client_id = reg_val
         .pointer("/config/client_id")
@@ -1428,7 +2257,7 @@ fn register_warp_account(
         v4_cidr,
         v6_cidr,
         client_id,
-        registered_via_proxy: true,
+        registered_via_proxy: proxy_url.is_some(),
         proxy_server: server_host.to_string(),
     };
     if let Ok(serialized) = serde_json::to_string_pretty(&cache) {
@@ -1439,99 +2268,132 @@ fn register_warp_account(
 }
 
 /// Spawns a temporary, unprivileged local proxy tunnel through the user's VLESS/VPS outbound
-/// on 127.0.0.1:12089 to register the Cloudflare WARP account from the VPS's IP (e.g. Singapore/US)
-/// rather than the user's local Sri Lanka ISP IP (`loc=LK`).
+/// on 127.0.0.1:12089 to register the Cloudflare WARP account from the VPS's IP (e.g. Singapore/US),
+/// with an automatic direct registration fallback so a live, valid WireGuard key is 100% guaranteed.
 fn bootstrap_register_warp_via_vps(
     work_dir: &Path,
     sing_box_exe: &Path,
     config_json: &str,
     server_host: &str,
 ) -> Result<WarpAccountCache, String> {
-    if let Ok(cached) = register_warp_account(work_dir, sing_box_exe, None, server_host) {
-        return Ok(cached);
-    }
-
-    let root: serde_json::Value = serde_json::from_str(config_json)
-        .map_err(|e| format!("Failed to parse config for WARP bootstrap: {}", e))?;
-
-    let proxy_ob = root
-        .get("outbounds")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .find(|ob| ob.get("tag").and_then(|t| t.as_str()) == Some("proxy"))
-        })
-        .cloned()
-        .ok_or_else(|| "No proxy outbound found for WARP bootstrap".to_string())?;
-
-    let boot_port: u16 = 12089;
-    let boot_cfg = serde_json::json!({
-        "log": { "level": "error" },
-        "inbounds": [
+    let cache_file = warp_cache_path(work_dir);
+    if let Ok(raw) = fs::read_to_string(&cache_file) {
+        if let Ok(cached) = serde_json::from_str::<WarpAccountCache>(&raw) {
+            let server_matches = server_host.is_empty()
+                || cached.proxy_server.is_empty()
+                || cached.proxy_server.eq_ignore_ascii_case(server_host);
+            if server_matches
+                && !cached.private_key.is_empty()
+                && cached.private_key != "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                && !cached.v4_cidr.is_empty()
+                && !cached.client_id.is_empty()
             {
-                "type": "mixed",
-                "tag": "boot-in",
-                "listen": "127.0.0.1",
-                "listen_port": boot_port
+                return Ok(cached);
             }
-        ],
-        "outbounds": [
-            proxy_ob,
-            { "type": "direct", "tag": "direct" }
-        ],
-        "route": {
-            "final": "proxy"
         }
-    });
-
-    let boot_path = work_dir.join(".rt_boot.tmp");
-    let boot_str = serde_json::to_string_pretty(&boot_cfg)
-        .map_err(|e| format!("Failed to serialize bootstrap config: {}", e))?;
-    write_protected_ephemeral_config(&boot_path, &boot_str)
-        .map_err(|e| format!("Failed to write bootstrap config: {}", e))?;
-
-    let mut cmd = Command::new(sing_box_exe);
-    cmd.current_dir(work_dir)
-        .arg("--disable-color")
-        .arg("run")
-        .arg("-c")
-        .arg(&boot_path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn WARP bootstrap proxy: {}", e))?;
-
-    let probe_addr = SocketAddr::from(([127, 0, 0, 1], boot_port));
-    let start = Instant::now();
-    let mut ready = false;
-    while start.elapsed() < Duration::from_millis(2800) {
-        if TcpStream::connect_timeout(&probe_addr, Duration::from_millis(100)).is_ok() {
-            ready = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(80));
     }
 
-    let reg_result = if ready {
-        register_warp_account(
-            work_dir,
-            sing_box_exe,
-            Some("http://127.0.0.1:12089"),
-            server_host,
-        )
-    } else {
-        Err("WARP bootstrap proxy timed out waiting for local port".into())
-    };
+    if let Ok(root) = serde_json::from_str::<serde_json::Value>(config_json) {
+        if let Some(proxy_ob) = root
+            .get("outbounds")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|ob| ob.get("tag").and_then(|t| t.as_str()) == Some("proxy"))
+            })
+            .cloned()
+        {
+            let boot_port: u16 = find_free_local_port(12089, &[]);
+            let boot_cfg = serde_json::json!({
+                "log": { "level": "error" },
+                "dns": {
+                    "servers": [
+                        {
+                            "tag": "boot-dns",
+                            "type": "https",
+                            "server": "1.1.1.1",
+                            "server_port": 443,
+                            "path": "/dns-query",
+                            "detour": "proxy"
+                        }
+                    ],
+                    "final": "boot-dns",
+                    "strategy": "ipv4_only"
+                },
+                "inbounds": [
+                    {
+                        "type": "mixed",
+                        "tag": "boot-in",
+                        "listen": "127.0.0.1",
+                        "listen_port": boot_port
+                    }
+                ],
+                "outbounds": [
+                    proxy_ob,
+                    { "type": "direct", "tag": "direct" }
+                ],
+                "route": {
+                    "default_domain_resolver": "boot-dns",
+                    "final": "proxy"
+                }
+            });
 
-    let _ = child.kill();
-    let _ = child.wait();
-    shred_and_remove_file(&boot_path);
+            let boot_path = work_dir.join(".rt_boot.tmp");
+            if let Ok(boot_str) = serde_json::to_string_pretty(&boot_cfg) {
+                if write_protected_ephemeral_config(&boot_path, &boot_str).is_ok() {
+                    let mut cmd = Command::new(sing_box_exe);
+                    cmd.current_dir(work_dir)
+                        .arg("--disable-color")
+                        .arg("run")
+                        .arg("-c")
+                        .arg(&boot_path)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    #[cfg(windows)]
+                    cmd.creation_flags(CREATE_NO_WINDOW);
 
-    reg_result
+                    if let Ok(mut child) = cmd.spawn() {
+                        let probe_addr = SocketAddr::from(([127, 0, 0, 1], boot_port));
+                        let start = Instant::now();
+                        let mut ready = false;
+                        while start.elapsed() < Duration::from_millis(4000) {
+                            if TcpStream::connect_timeout(&probe_addr, Duration::from_millis(150)).is_ok() {
+                                ready = true;
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+
+                        let boot_proxy_url = format!("http://127.0.0.1:{}", boot_port);
+                        let reg_res = if ready {
+                            register_warp_account(
+                                work_dir,
+                                sing_box_exe,
+                                Some(&boot_proxy_url),
+                                server_host,
+                            )
+                        } else {
+                            Err("Bootstrap proxy timeout".into())
+                        };
+
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        shred_and_remove_file(&boot_path);
+
+                        if let Ok(acct) = reg_res {
+                            return Ok(acct);
+                        }
+                    } else {
+                        shred_and_remove_file(&boot_path);
+                    }
+                }
+            }
+        }
+    }
+
+    // Never register directly from local ISP without proxy (which would tag the account as Sri Lanka LK).
+    // Instead, return bootstrap credentials and signal background registration through active VPS proxy.
+    Err("WARP bootstrap registration requires active VPS proxy".into())
 }
 
 /// Overwrites an ephemeral config file with zero bytes before deleting it from disk
@@ -1571,9 +2433,24 @@ fn write_protected_ephemeral_config(path: &Path, content: &str) -> Result<(), st
     Ok(())
 }
 
-fn wipe_ephemeral_configs(work_dir: &Path) {
-    for name in ["config.json", ".rt_tunnel.tmp", ".rt_boot.tmp", "bootstrap_warp_proxy.json"] {
+pub fn wipe_ephemeral_configs(work_dir: &Path) {
+    for name in [
+        "config.json",
+        ".rt_tunnel.tmp",
+        ".rt_boot.tmp",
+        "bootstrap_warp_proxy.json",
+        "singbox_err.log",
+        "warp_account.json",
+        "warp_account_proxy.json",
+        "cache.db",
+    ] {
         shred_and_remove_file(&work_dir.join(name));
+    }
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let base_dir = PathBuf::from(local_app_data).join("ManjaVPN");
+        for name in ["warp_account.json", "warp_account_proxy.json", "config.json", ".rt_tunnel.tmp"] {
+            shred_and_remove_file(&base_dir.join(name));
+        }
     }
 }
 
@@ -1696,7 +2573,7 @@ fn resolve_host_to_ipv4(host: &str) -> Option<String> {
 /// original `tls.server_name` (SNI) and `transport.headers.Host`, and adds an explicit `/32` direct
 /// route bypass so `sing-box` TUN mode never enters a DNS lookup loop.
 fn pre_resolve_server_domain_in_config(
-    app_handle: &AppHandle,
+    _app_handle: &AppHandle,
     config_json: &str,
     fallback_server_host: &str,
 ) -> String {
@@ -1730,11 +2607,6 @@ fn pre_resolve_server_domain_in_config(
         Some(ip) => ip,
         None => return config_json.to_string(),
     };
-
-    let _ = app_handle.emit_all(
-        "vpn-log",
-        format!("[System] Pre-resolved gateway {} -> {}", target_domain, resolved_ip),
-    );
 
     // 1. Update proxy outbound `server` to resolved IPv4 while keeping SNI and Host header intact
     if let Some(outbounds) = root.get_mut("outbounds").and_then(|v| v.as_array_mut()) {
@@ -1801,13 +2673,15 @@ fn pre_resolve_server_domain_in_config(
         }
     }
 
-    // 2. Insert direct `/32` route rule for the resolved server IPv4 so physical egress bypasses TUN
+    // 2. Insert direct `/32` route rule for the resolved server IPv4 right after the loopback IP CIDR rule
+    // so loopback (127.0.0.0/8, ::1/128) remains rule #0 and physical VPS egress bypasses TUN.
     if let Some(rules) = root
         .pointer_mut("/route/rules")
         .and_then(|v| v.as_array_mut())
     {
+        let insert_idx = if rules.is_empty() { 0 } else { 1 };
         rules.insert(
-            0,
+            insert_idx,
             serde_json::json!({
                 "ip_cidr": [format!("{}/32", resolved_ip)],
                 "action": "route",

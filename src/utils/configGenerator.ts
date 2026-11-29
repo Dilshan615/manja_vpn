@@ -12,7 +12,8 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     return profile.rawConfig;
   }
 
-  const socksPort = settings.socksPort || 2080;
+  const socksPort = settings.localSocksPort || settings.socksPort || 10808;
+  const httpPort = settings.localHttpPort || settings.httpPort || 10809;
   const clashApiPort = settings.clashApiPort || 9090;
 
   const isWarpMode =
@@ -40,18 +41,6 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       path: '/dns-query',
       detour: 'proxy',
     },
-    ...(isWarpMode
-      ? [
-          {
-            tag: 'warp-dns',
-            type: 'https',
-            server: '1.1.1.1',
-            server_port: 443,
-            path: '/dns-query',
-            detour: 'warp',
-          },
-        ]
-      : []),
     {
       tag: 'direct-dns',
       type: 'udp',
@@ -60,10 +49,30 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     },
   ];
 
+  const speedtestDomains = [
+    'speedtest.net',
+    '.speedtest.net',
+    'ooklaserver.net',
+    '.ooklaserver.net',
+    'speedtestcustom.com',
+    '.speedtestcustom.com',
+    'cdnst.net',
+    '.cdnst.net',
+    'ookla.com',
+    '.ookla.com',
+    'fast.com',
+    '.fast.com',
+  ];
+
   const dnsRules: any[] = [
     {
       domain: ['localhost'],
       domain_suffix: ['.local', '.internal', '.localhost'],
+      server: 'direct-dns',
+    },
+    {
+      domain_suffix: speedtestDomains,
+      domain_keyword: ['speedtest', 'ookla'],
       server: 'direct-dns',
     },
   ];
@@ -253,26 +262,41 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
   // Windows WinINet System Proxy; Wintun TUN intercepts those sockets at the kernel level, sniffs TLS SNI,
   // and routes them through Cloudflare WARP while 127.0.0.1 loopback IPC remains bypassed.
   const inbounds: any[] = [
-    {
-      type: 'tun',
-      tag: 'tun-in',
-      interface_name: 'ManjaTun',
-      address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
-      mtu: 1500,
-      auto_route: true,
-      strict_route: false,
-      stack: 'system',
-      endpoint_independent_nat: true,
-      udp_timeout: '5m',
-    },
+    ...(settings.mode !== 'system_proxy'
+      ? [
+          {
+            type: 'tun',
+            tag: 'tun-in',
+            interface_name: 'ManjaTun',
+            address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+            mtu: isWarpMode ? 1280 : 1500,
+            auto_route: true,
+            strict_route: false,
+            stack: 'system',
+            endpoint_independent_nat: true,
+            udp_timeout: '5m',
+          },
+        ]
+      : []),
     {
       type: 'mixed',
       tag: 'mixed-in',
-      listen: '127.0.0.1',
+      listen: settings.allowLanConnections ? '0.0.0.0' : '127.0.0.1',
       listen_port: socksPort,
-      set_system_proxy: true,
+      set_system_proxy: settings.systemProxyMode !== false,
       tcp_fast_open: true,
     },
+    ...(httpPort && httpPort !== socksPort
+      ? [
+          {
+            type: 'http',
+            tag: 'http-in',
+            listen: settings.allowLanConnections ? '0.0.0.0' : '127.0.0.1',
+            listen_port: httpPort,
+            tcp_fast_open: true,
+          },
+        ]
+      : []),
   ];
 
   // 4. Routing rules: Loopback & private IP bypass FIRST + Dual-Stack Cloudflare WARP IPv6 ensures
@@ -323,13 +347,43 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       port: 53,
       action: 'hijack-dns',
     },
-    // 4d. In WARP AI Mode, reject UDP/443 (QUIC) to enforce clean TCP/HTTP2 gRPC streams for Antigravity IDE;
-    // in Normal Mode, keep UDP/443 open for maximum raw QUIC/HTTP3, WebRTC, Discord, and gaming performance.
+    // 4d. Ookla Speedtest Direct Routing Override: Bypass proxy tunnel and route directly via physical network interface
+    {
+      domain_suffix: speedtestDomains,
+      domain_keyword: ['speedtest', 'ookla'],
+      action: 'route',
+      outbound: 'direct',
+    },
+    // 4e. Reject UDP/443 (QUIC) on all Google, Gemini (1.5/2.0/2.5/3.0 Flash, Pro, Live, Argon), and AI endpoints
+    // to force instantaneous TCP/HTTP2 gRPC & WebSocket fallback and eliminate context deadline exceeded / handshake timeouts.
+    {
+      port: 443,
+      network: 'udp',
+      domain_suffix: [
+        '.googleapis.com',
+        '.google.com',
+        '.gstatic.com',
+        '.googleusercontent.com',
+        '.antigravity.dev',
+        '.antigravity.google',
+        '.deepmind.google',
+        '.ai.google.dev',
+        '.openai.com',
+        '.chatgpt.com',
+        '.claude.ai',
+        '.anthropic.com',
+      ],
+      action: 'reject',
+    },
     ...(isWarpMode
       ? [
           {
             port: 443,
             network: 'udp',
+            action: 'reject',
+          },
+          {
+            ip_version: 6,
             action: 'reject',
           },
         ]
@@ -342,10 +396,21 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     'notebooklm.google.com',
     'makersuite.google.com',
     'ai.google.dev',
-    'generativelanguage.googleapis.com',
     'alkalimakersuite-pa.clients6.google.com',
+    'generativelanguage.googleapis.com',
     'proactivebackend-pa.googleapis.com',
+    'robinfrontend-pa.googleapis.com',
+    'bard.google.com',
+    'jules.google.com',
+    'labs.google',
+    'aisandbox-pa.googleapis.com',
+    'aiplatform.googleapis.com',
+    'us-central1-aiplatform.googleapis.com',
+    'discoveryengine.googleapis.com',
+    'speech.googleapis.com',
+    'texttospeech.googleapis.com',
     'cloudcode-pa.googleapis.com',
+    'daily-cloudcode-pa.googleapis.com',
     'daily-cloudcode-pa.sandbox.googleapis.com',
     'autopush-cloudcode-pa.sandbox.googleapis.com',
     'staging-cloudcode-pa.sandbox.googleapis.com',
@@ -472,13 +537,13 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
       domain_suffix: warpDomains,
       domain_keyword: aiDomainKeywords,
       domain_regex: warpDomainRegex,
-      server: 'warp-dns',
+      server: 'remote-dns',
     });
 
     endpoints.push({
       type: 'wireguard',
       tag: 'warp',
-      address: ['172.16.0.2/32', '2606:4700:110::2/128'],
+      address: ['172.16.0.2/32'],
       mtu: 1280,
       private_key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       peers: [
@@ -486,21 +551,12 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
           address: '162.159.192.1',
           port: 2408,
           public_key: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
-          allowed_ips: ['0.0.0.0/0', '::/0'],
+          allowed_ips: ['0.0.0.0/0'],
           persistent_keepalive_interval: 25,
           reserved: 'AAAA',
         },
       ],
       detour: 'proxy',
-    });
-
-    routeRules.push({
-      domain_suffix: warpDomains,
-      domain_keyword: aiDomainKeywords,
-      domain_regex: warpDomainRegex,
-      action: 'resolve',
-      server: 'warp-dns',
-      strategy: 'ipv4_only',
     });
 
     routeRules.push({
@@ -570,7 +626,7 @@ export function generateSingBoxConfig(profile: VpnProfile, settings: AppSettings
     outbounds,
     endpoints: endpoints.length > 0 ? endpoints : undefined,
     route: {
-      default_domain_resolver: 'direct-dns',
+      default_domain_resolver: 'remote-dns',
       rules: routeRules,
       auto_detect_interface: true,
       final: 'proxy',
