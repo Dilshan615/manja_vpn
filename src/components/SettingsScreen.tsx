@@ -213,7 +213,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <div>
               <div className="text-xs font-semibold text-slate-200">System Proxy Mode</div>
               <div className="text-[11px] text-slate-400">
-                Automatically configure Windows proxy settings when connected.
+                Automatically configure Windows system proxy settings on connect (routes OS and browser traffic).
               </div>
             </div>
             <input
@@ -223,6 +223,57 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               onChange={() => handleToggle('systemProxyMode', settings.systemProxyMode !== false)}
               className={`accent-purple-400 w-4 h-4 ${isLocked ? 'cursor-not-allowed' : 'cursor-pointer'}`}
             />
+          </div>
+
+          {/* Bypass Local Network (LAN) */}
+          <div className="flex items-center justify-between pt-2 border-t border-white/5">
+            <div>
+              <div className="text-xs font-semibold text-slate-200">Bypass Local Network (LAN)</div>
+              <div className="text-[11px] text-slate-400">
+                Allow local network devices (LAN) to bypass the VPN tunnel (default OFF to prevent routing leaks).
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              disabled={isLocked}
+              checked={Boolean(settings.bypassLan)}
+              onChange={() => handleToggle('bypassLan', settings.bypassLan)}
+              className={`accent-purple-400 w-4 h-4 ${isLocked ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+            />
+          </div>
+
+          {/* Local Cloudflare WARP AI Outbound */}
+          <div className="flex items-center justify-between pt-2 border-t border-white/5">
+            <div className="pr-2">
+              <div className="text-xs font-semibold text-slate-200">Local Cloudflare WARP AI Outbound</div>
+              <div className="text-[11px] text-slate-400">
+                Route AI, Gemini, and anti-detect tools through local Cloudflare WARP SOCKS5 proxy chained via VPN.
+              </div>
+            </div>
+            <div className="flex items-center space-x-2 flex-shrink-0">
+              <div className="flex items-center space-x-1 bg-black/60 px-2 py-0.5 rounded-lg border border-white/10">
+                <span className="text-[10px] font-mono text-slate-400">PORT:</span>
+                <input
+                  type="number"
+                  disabled={isLocked || settings.enableLocalWarp === false}
+                  value={settings.warpLocalPort || 40000}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value, 10);
+                    onUpdateSettings({ warpLocalPort: isNaN(val) ? 40000 : val });
+                  }}
+                  className="w-14 text-[11px] font-mono bg-transparent text-cyan-300 text-right focus:outline-none disabled:opacity-40"
+                  min={1025}
+                  max={65535}
+                />
+              </div>
+              <input
+                type="checkbox"
+                disabled={isLocked}
+                checked={settings.enableLocalWarp !== false}
+                onChange={() => handleToggle('enableLocalWarp', settings.enableLocalWarp !== false)}
+                className={`accent-purple-400 w-4 h-4 ${isLocked ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+              />
+            </div>
           </div>
 
           {/* Block Ads & Trackers */}
@@ -240,23 +291,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               onChange={() =>
                 handleToggle('blockAdsAndTrackers', settings.blockAdsAndTrackers !== false)
               }
-              className={`accent-purple-400 w-4 h-4 ${isLocked ? 'cursor-not-allowed' : 'cursor-pointer'}`}
-            />
-          </div>
-
-          {/* Bypass Local Network (LAN) */}
-          <div className="flex items-center justify-between pt-2 border-t border-white/5">
-            <div>
-              <div className="text-xs font-semibold text-slate-200">Bypass Local Network (LAN)</div>
-              <div className="text-[11px] text-slate-400">
-                Keep local Wi-Fi devices, printers, and local servers accessible while connected.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              disabled={isLocked}
-              checked={settings.bypassLan !== false}
-              onChange={() => handleToggle('bypassLan', settings.bypassLan !== false)}
               className={`accent-purple-400 w-4 h-4 ${isLocked ? 'cursor-not-allowed' : 'cursor-pointer'}`}
             />
           </div>

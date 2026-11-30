@@ -20,19 +20,22 @@ interface SettingsDrawerProps {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
-  preset: 'normal_mode',
+  preset: 'warp_mode',
   mode: 'tun',
   socksPort: 10808,
   httpPort: 10809,
   clashApiPort: 9090,
-  bypassLan: true,
+  bypassLan: false,
   strictRoute: false,
   killSwitch: false,
-  enableWarp: false,
+  enableWarp: true,
   enableMultiplex: false,
+  enableLocalWarp: true,
+  warpLocalPort: 40000,
   dnsProvider: 'cloudflare',
   customDns: '',
   autoConnectOnLaunch: false,
+  systemProxyMode: true,
 };
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
@@ -91,7 +94,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           mode: 'tun',
           enableWarp: false,
           strictRoute: false,
-          bypassLan: true,
+          bypassLan: settings.bypassLan || false,
         },
         true
       );
@@ -106,7 +109,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           mode: 'tun',
           enableWarp: true,
           strictRoute: false,
-          bypassLan: true,
+          bypassLan: settings.bypassLan || false,
         },
         true
       );

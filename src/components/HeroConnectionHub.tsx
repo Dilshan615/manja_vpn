@@ -1,6 +1,7 @@
 import React from 'react';
 import { Power, ShieldCheck, ShieldAlert, Radio, AlertTriangle } from 'lucide-react';
 import { VpnStatus, VpnProfile } from '../types/vpn';
+import { validateProfile } from '../utils/configGenerator';
 
 interface HeroConnectionHubProps {
   status: VpnStatus;
@@ -23,6 +24,9 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
   const isConnecting = safeState === 'Connecting';
   const isError = safeState === 'Error';
 
+  const profileValidation = validateProfile(activeProfile);
+  const hasValidProfile = profileValidation.valid;
+
   // Format uptime HH:MM:SS
   const formatUptime = (secs?: number) => {
     const safeSecs = typeof secs === 'number' && !isNaN(secs) && secs > 0 ? Math.floor(secs) : 0;
@@ -38,9 +42,9 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
     ? 'Connecting...'
     : isError
     ? 'Connection Error'
-    : activeProfile
+    : hasValidProfile
     ? 'Ready to Connect'
-    : 'Disconnected';
+    : 'No Server Selected';
 
   return (
     <div className="relative flex flex-col items-center justify-center p-4 sm:p-5 rounded-2xl glass-panel border border-cyan-500/20 overflow-hidden shadow-2xl">
@@ -146,6 +150,8 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
               ? 'bg-gradient-to-b from-amber-950/60 to-[#1F180E] border-2 border-amber-400 text-amber-300 shadow-[0_0_25px_rgba(245,158,11,0.35)]'
               : isError
               ? 'bg-gradient-to-b from-rose-950/60 to-[#1F0E14] border-2 border-rose-400 text-rose-300 shadow-[0_0_25px_rgba(244,63,94,0.35)] hover:scale-105'
+              : !hasValidProfile
+              ? 'bg-gradient-to-b from-slate-900/50 to-[#0A0D14] border-2 border-slate-700/40 text-slate-500 hover:border-cyan-500/50 hover:text-cyan-300 hover:shadow-neon-cyan'
               : 'bg-gradient-to-b from-slate-900/80 to-[#0A0D14] border-2 border-slate-700/60 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300 hover:shadow-neon-cyan hover:scale-105'
           }`}
         >
@@ -157,11 +163,21 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
                 ? 'text-amber-300 drop-shadow-[0_0_10px_rgba(245,158,11,0.8)]'
                 : isError
                 ? 'text-rose-400 drop-shadow-[0_0_10px_rgba(244,63,94,0.8)]'
+                : !hasValidProfile
+                ? 'text-slate-500'
                 : 'text-slate-400'
             }`}
           />
-          <span className="text-[10px] font-mono font-bold tracking-widest mt-1 uppercase">
-            {isConnected ? 'DISCONNECT' : isConnecting ? 'CONNECTING...' : isError ? 'TRY AGAIN' : 'CONNECT'}
+          <span className="text-[10px] font-mono font-bold tracking-widest mt-1 uppercase text-center px-1">
+            {isConnected
+              ? 'DISCONNECT'
+              : isConnecting
+              ? 'CONNECTING...'
+              : isError
+              ? 'TRY AGAIN'
+              : !hasValidProfile
+              ? 'SELECT NODE'
+              : 'CONNECT'}
           </span>
         </button>
       </div>
@@ -189,11 +205,13 @@ export const HeroConnectionHub: React.FC<HeroConnectionHubProps> = ({
                 ? 'bg-amber-400 animate-pulse'
                 : isError
                 ? 'bg-rose-400'
-                : 'bg-slate-500'
+                : hasValidProfile
+                ? 'bg-slate-400'
+                : 'bg-slate-600'
             }`}
           />
           <span className="text-xs font-medium text-slate-200">
-            {activeProfile?.name || 'No Server Selected'}
+            {hasValidProfile ? activeProfile?.name : 'No Server Selected (Add or Import Node)'}
           </span>
           <span className="text-[11px] text-cyan-400/90">
             • {statusHeadline}

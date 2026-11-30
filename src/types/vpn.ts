@@ -1,4 +1,4 @@
-export type ProtocolType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'custom';
+export type ProtocolType = 'vless' | 'vmess' | 'trojan' | 'shadowsocks' | 'socks' | 'netmod' | 'custom';
 export type ProxyMode = 'tun' | 'system_proxy';
 export type ConnectionPreset = 'normal_mode' | 'warp_mode';
 
@@ -28,6 +28,8 @@ export interface VpnProfile {
   rawConfig?: any; // If imported directly as sing-box outbound/JSON
   isLockedCode?: boolean; // True when imported from an encrypted manja:// locked code
   encryptedCode?: string; // Original encrypted manja:// share link
+  isNetMod?: boolean; // True when imported from NetMod encrypted payload
+  netModPayload?: string; // Raw NetMod configuration payload
   latency?: number; // ms
   createdAt: number;
 }
@@ -43,12 +45,14 @@ export interface AppSettings {
   killSwitch: boolean;
   enableWarp: boolean;
   enableMultiplex?: boolean;
+  enableLocalWarp?: boolean; // Local Cloudflare WARP SOCKS5 chaining (default 127.0.0.1:40000)
+  warpLocalPort?: number; // Configurable local Cloudflare WARP port (default 40000)
   dnsProvider: 'cloudflare' | 'google' | 'quad9' | 'custom';
   customDns: string;
   autoConnectOnLaunch: boolean;
   launchOnStartup?: boolean;
   minimizeToTrayOnClose?: boolean;
-  systemProxyMode?: boolean;
+  systemProxyMode?: boolean; // Windows System Proxy toggle (default ON)
   blockAdsAndTrackers?: boolean;
   localSocksPort?: number;
   localHttpPort?: number;

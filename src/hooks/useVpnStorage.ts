@@ -2,22 +2,24 @@ import { useState, useEffect } from 'react';
 import { VpnProfile, AppSettings, DataSessionRecord } from '../types/vpn';
 
 const DEFAULT_SETTINGS: AppSettings = {
-  preset: 'normal_mode',
+  preset: 'warp_mode',
   mode: 'tun',
   socksPort: 10808,
   httpPort: 10809,
   clashApiPort: 9090,
-  bypassLan: true,
+  bypassLan: false, // Default OFF to prevent local/tunnel routing leaks
   strictRoute: false,
   killSwitch: false,
-  enableWarp: false,
+  enableWarp: true,
   enableMultiplex: false,
+  enableLocalWarp: true, // Default ON for Local WARP AI Outbound chaining
+  warpLocalPort: 40000,
   dnsProvider: 'cloudflare',
   customDns: '',
   autoConnectOnLaunch: false,
   launchOnStartup: false,
   minimizeToTrayOnClose: true,
-  systemProxyMode: true,
+  systemProxyMode: true, // Default ON to route OS and browser traffic automatically
   blockAdsAndTrackers: true,
   localSocksPort: 10808,
   localHttpPort: 10809,
@@ -99,6 +101,13 @@ export function useVpnStorage() {
 
   const [settings, setSettings] = useState<AppSettings>(() => {
     try {
+      const isMigratedV4 = localStorage.getItem('manja_vpn_settings_v4_auto') === '1';
+      if (!isMigratedV4) {
+        localStorage.setItem('manja_vpn_settings_v4_auto', '1');
+        localStorage.setItem('manja_vpn_settings', JSON.stringify(DEFAULT_SETTINGS));
+        return DEFAULT_SETTINGS;
+      }
+
       const saved = localStorage.getItem('manja_vpn_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
@@ -108,13 +117,11 @@ export function useVpnStorage() {
         ];
         const resolvedPreset: NonNullable<AppSettings['preset']> = validPresets.includes(parsed.preset)
           ? parsed.preset
-          : parsed.preset === 'ai_unlock' || parsed.enableWarp
-          ? 'warp_mode'
-          : 'normal_mode';
+          : 'warp_mode';
 
         const resolvedMode = 'tun';
         const resolvedStrict = false;
-        const resolvedWarp = resolvedPreset === 'warp_mode';
+        const resolvedWarp = resolvedPreset === 'warp_mode' || Boolean(parsed.enableWarp);
 
         const validDns = ['cloudflare', 'google', 'quad9', 'custom'].includes(parsed.dnsProvider)
           ? parsed.dnsProvider
@@ -145,7 +152,13 @@ export function useVpnStorage() {
           localSocksPort: resolvedSocksPort,
           localHttpPort: resolvedHttpPort,
           clashApiPort: Number(parsed.clashApiPort) > 1024 ? Number(parsed.clashApiPort) : DEFAULT_SETTINGS.clashApiPort,
-          bypassLan: parsed.bypassLan !== undefined ? Boolean(parsed.bypassLan) : true,
+          bypassLan: parsed.bypassLan !== undefined ? Boolean(parsed.bypassLan) : false,
+          systemProxyMode: parsed.systemProxyMode !== undefined ? Boolean(parsed.systemProxyMode) : true,
+          enableLocalWarp: parsed.enableLocalWarp !== undefined ? Boolean(parsed.enableLocalWarp) : true,
+          warpLocalPort:
+            Number(parsed.warpLocalPort) > 1024 && Number(parsed.warpLocalPort) <= 65535
+              ? Number(parsed.warpLocalPort)
+              : 40000,
           dnsProvider: validDns,
         };
       }

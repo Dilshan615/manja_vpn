@@ -13,7 +13,7 @@ import { DataHistoryScreen } from './components/DataHistoryScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useVpnStorage } from './hooks/useVpnStorage';
 import { parseShareLink } from './utils/linkParser';
-import { generateSingBoxConfig } from './utils/configGenerator';
+import { generateSingBoxConfig, validateProfile } from './utils/configGenerator';
 import { VpnStatus, TrafficDataPoint, DataSessionRecord, DynamicNetworkEnv, VpnProfile } from './types/vpn';
 import { Wifi, Cpu, ShieldCheck, Lock, Loader2, XCircle } from 'lucide-react';
 
@@ -441,6 +441,19 @@ export const App: React.FC = () => {
   }, [appendLog]);
 
   const startWithSettings = async (targetProfile: any, targetSettings: typeof settings) => {
+    const validation = validateProfile(targetProfile);
+    if (!validation.valid) {
+      const err = `Invalid server configuration: ${validation.error}`;
+      appendLog(`[UI ERROR] ${err}`);
+      setStatus((prev) => ({
+        ...prev,
+        state: 'Error',
+        error_message: err,
+      }));
+      setLoadingOverlayMsg(null);
+      return;
+    }
+
     if (connectionTimeoutRef.current) {
       clearTimeout(connectionTimeoutRef.current);
     }
@@ -492,15 +505,23 @@ export const App: React.FC = () => {
       const generatedConfig = generateSingBoxConfig(targetProfile, dynamicSettings);
       const configJson = JSON.stringify(generatedConfig, null, 2);
 
+      const needsBackendDecryption =
+        Boolean(targetProfile.isLockedCode && targetProfile.encryptedCode) ||
+        Boolean(targetProfile.isNetMod && targetProfile.netModPayload && (!targetProfile.uuid && !targetProfile.password));
+
       const serverInfo = {
         id: targetProfile.id,
         name: targetProfile.name,
-        server: targetProfile.isLockedCode ? 'LOCKED_NODE' : targetProfile.server,
+        server: needsBackendDecryption ? 'LOCKED_NODE' : targetProfile.server,
         port: targetProfile.port || 443,
         protocol: targetProfile.protocol,
         mode: dynamicSettings.mode,
         kill_switch: dynamicSettings.killSwitch,
-        encrypted_code: targetProfile.encryptedCode || null,
+        system_proxy: dynamicSettings.systemProxyMode !== false,
+        bypass_lan: Boolean(dynamicSettings.bypassLan),
+        encrypted_code: needsBackendDecryption
+          ? targetProfile.encryptedCode || targetProfile.netModPayload || null
+          : null,
       };
 
       await invoke('start_vpn', { configJson, serverInfo });
@@ -573,7 +594,16 @@ export const App: React.FC = () => {
 
     if (!activeProfile) {
       appendLog('[UI WARN] No server profile selected. Switching to servers tab.');
-      alert('Please select or import a server node profile first.');
+      alert('No server node selected. Please import or select a server node first.');
+      setActiveTab('servers');
+      return;
+    }
+
+    const validation = validateProfile(activeProfile);
+    if (!validation.valid) {
+      const errMsg = `Cannot connect: ${validation.error}`;
+      appendLog(`[UI ERROR] ${errMsg}`);
+      alert(errMsg);
       setActiveTab('servers');
       return;
     }
@@ -674,7 +704,7 @@ export const App: React.FC = () => {
         );
       } else {
         alert(
-          'Invalid share link format. Supported: manja:// (Locked Code), vless://, vmess://, trojan://, ss://, or JSON configuration'
+          'Invalid share link format. Supported: nm:// (NetMod), manja:// (Locked Code), vless://, vmess://, trojan://, ss://, or JSON configuration'
         );
       }
     } catch (e: any) {

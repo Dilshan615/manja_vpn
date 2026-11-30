@@ -429,7 +429,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
               title={
                 isLocked
                   ? 'Disconnect VPN to modify settings or servers'
-                  : 'Import VLESS / VMess / Trojan link from clipboard'
+                  : 'Import NetMod (nm://), VLESS, VMess, or Trojan link from clipboard'
               }
             >
               {isLocked ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Clipboard className="w-3.5 h-3.5" />}
@@ -540,7 +540,7 @@ export const ServerDrawer: React.FC<ServerDrawerProps> = ({
             <textarea
               value={manualInput}
               onChange={(e) => setManualInput(e.target.value)}
-              placeholder="Paste vless://, vmess://, trojan://, ss:// link or raw JSON configuration here..."
+              placeholder="Paste nm:// (NetMod), manja:// (Locked Code), vless://, vmess://, trojan://, ss:// link or raw JSON configuration here..."
               rows={6}
               className="w-full text-xs font-mono p-3 bg-transparent text-slate-200 focus:outline-none focus:ring-1 focus:ring-cyan-400 resize-y leading-relaxed"
             />
