@@ -4,7 +4,11 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "setup:binaries": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/setup-binaries.ps1",
+    "setup": "npm install && npm run setup:binaries",
+    "predev": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/setup-binaries.ps1",
     "dev": "vite",
+    "prebuild": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/setup-binaries.ps1",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri"

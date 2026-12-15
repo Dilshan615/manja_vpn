@@ -1,0 +1,1 @@
+# Core binaries (sing-box.exe & wintun.dll) are downloaded here via `npm run setup:binaries`

@@ -1,19 +1,22 @@
-# Node & Frontend dependencies
+# Node & Frontend Dependencies (install via `npm install`)
 node_modules/
 dist/
 dist-ssr/
 package-lock.json.log
 *.local
 
-# Environment & Credentials
+# Environment, Secrets & Runtime Configs
 .env
 .env.*
 !.env.example
 *.pem
 *.key
 *.crt
+.rt_tunnel.tmp
+**/warp_account*.json
+**/crash_log.txt
 
-# Rust & Tauri Builds
+# Rust & Tauri Build Artifacts (generated via `npm run tauri dev` / `npm run tauri build`)
 target/
 src-tauri/target/
 **/*.rs.bk
@@ -22,22 +25,24 @@ src-tauri/target/
 *.lib
 *.obj
 
-# Binaries, Libraries & Sidecars (excluded to maintain clean git history)
+# Core Binaries, Libraries & Installers (downloaded via `npm run setup:binaries`)
 *.exe
 *.dll
 *.so
 *.dylib
 *.msi
+*.zip
 bin/*.exe
 bin/*.dll
 bin/*.json
 src-tauri/bin/*.exe
 src-tauri/bin/*.dll
 src-tauri/bin/*.json
-**/warp_account.json
-**/crash_log.txt
+src-tauri/embedded/*.exe
+src-tauri/embedded/*.dll
+!src-tauri/embedded/.gitkeep
 
-# System Logs & Cache
+# System Logs & Temporary Cache
 *.log
 npm-debug.log*
 yarn-debug.log*
