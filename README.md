@@ -108,7 +108,7 @@ The **Gateway Nodes & Profiles** vault (`ServerDrawer.tsx`) features a clean, pr
 - **Expandable `{ } CODE` Inspector**: Click **`CODE`** on any node row to inspect the exact `sing-box` outbound JSON schema rendered **row-by-row with line numbers** and syntax highlighting:
   - **Mask / Reveal Toggle**: Keeps server IPs, UUIDs, passwords, and Reality keys masked (`••••••••`) by default, with one-click reveal when needed.
   - **Copy JSON**: Copies the formatted outbound JSON directly to the clipboard.
-- **Multi-Format Vault Import**: Paste `vless://`, `vmess://`, `trojan://`, `ss://` share links directly from clipboard or import raw `sing-box` JSON via the built-in **RAW JSON** editor (includes a one-click sample template).
+- **Multi-Format Vault Import**: Paste `nm://` (NetMod), `manja://` (Locked Code), `vless://`, `vmess://`, `trojan://`, or `ss://` share links directly from clipboard, or import raw `sing-box` JSON via the built-in **RAW JSON** editor (includes a one-click sample template).
 
 ---
 
@@ -117,11 +117,11 @@ The **Gateway Nodes & Profiles** vault (`ServerDrawer.tsx`) features a clean, pr
 - **Zero Plaintext Configs on Disk**: No static `config.json` remains on disk. Configurations are written to a hidden ephemeral temporary file (`.rt_tunnel.tmp`) and overwritten with zero-bytes (`0x00`) before deletion (`shred_and_remove_file`) as soon as `sing-box` loads the data into RAM, as well as on disconnect and application exit.
 - **Automated Windows Defender Firewall Allow Rules**: Automatically provisions bidirectional firewall allow rules (`ensure_windows_firewall_permissions`) for both `Manja VPN.exe` and `sing-box.exe`, preventing silent blocking of network traffic or kernel driver binding.
 - **Native Windows UAC Elevation (`requireAdministrator`)**: Manifest level is configured to `requireAdministrator`, ensuring the app seamlessly acquires necessary adapter configuration privileges upon startup.
-- **Ultra-Compact Stripped Release Binary (2.66 MB)**: Rust release profile with Link-Time Optimization (`lto = true`), symbol stripping (`strip = true`), and Vite frontend obfuscation with zero sourcemaps and stripped console calls.
+- **Optimized Stripped Release Binary**: Rust release profile with Link-Time Optimization (`lto = true`), symbol stripping (`strip = true`), ~2.5 MB host binary overhead (bundling the embedded `sing-box` core & `wintun` driver into a single zero-dependency executable), and Vite frontend optimization with zero sourcemaps.
 - **Windows 11 24H2 `vertdll.dll` Crash Fix**: Enforces `raw-dylib` linkage against `api-ms-win-core-synch-l1-2-0` (`WaitOnAddress`, `WakeByAddressSingle`, `WakeByAddressAll`) in `src-tauri/src/main.rs` and uses solid frameless window composition (`"transparent": false`).
 - **Guaranteed Binary & Driver Discovery**:
-  - `src-tauri/build.rs` automatically stages `sing-box.exe`, sidecar binaries, and `wintun.dll` into `target/<profile>/` during every build.
-  - `wintun.dll` is embedded directly inside the Rust binary (`include_bytes!("../bin/wintun.dll")`) and automatically extracted beside `sing-box.exe` (`LOAD_LIBRARY_SEARCH_APPLICATION_DIR` compliant) if missing on disk.
+  - `sing-box.exe` and `wintun.dll` are embedded directly inside the Rust binary (`include_bytes!("../embedded/sing-box.exe")` and `include_bytes!("../embedded/wintun.dll")`) and automatically staged into `%LOCALAPPDATA%\ManjaVPN\runtime` (`LOAD_LIBRARY_SEARCH_APPLICATION_DIR` compliant) whenever missing or updated.
+  - `scripts/setup-binaries.ps1` (`npm run setup:binaries`) automatically downloads and extracts both core binaries into `src-tauri/embedded/` for clean Git clones.
 - **Dedicated WebView2 User Data Folder**: Isolates WebView2 state in `%LOCALAPPDATA%\ManjaVPN\EBWebView` so elevated and standard launches never conflict on permissions.
 
 ---
@@ -133,6 +133,7 @@ The **Gateway Nodes & Profiles** vault (`ServerDrawer.tsx`) features a clean, pr
   - **VMess**: Auto/AEAD security, TLS, uTLS, TCP, WebSocket, gRPC, XUDP packet encoding, custom ALPN
   - **Trojan**: TLS, uTLS, TCP, WebSocket, gRPC, custom SNI & Host
   - **Shadowsocks**: Modern AEAD & 2022 ciphers (`2022-blake3-aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`)
+  - **NetMod & Locked Codes**: Native support for `nm://` / `netmod://` payloads and one-way encrypted `manja://` locked links
   - **Custom Sing-Box JSON**: Direct outbound or full configuration JSON import
 
 ---
@@ -152,71 +153,173 @@ To guarantee stability and prevent socket or routing conflicts:
 
 ## 📂 Project Structure
 
+> **Note on GitHub Repository Files:** Large compiled binaries (`sing-box.exe`, `wintun.dll`), frontend packages (`node_modules/`), and build outputs (`dist/`, `src-tauri/target/`) are intentionally excluded via `.gitignore` to keep the Git repository lightweight and clean. All excluded dependencies and core binaries are automatically downloaded via terminal commands (see [Installation & Terminal Setup](#-installation-terminal-setup--building) below).
+
 ```text
 manja_vpn/
-├── bin/                              # Source core binaries
-│   ├── sing-box.exe                  # sing-box v1.14.4 universal proxy engine
-│   ├── sing-box-x86_64-pc-windows-msvc.exe
-│   └── wintun.dll                    # WireGuard Wintun kernel driver (x64)
+├── scripts/
+│   └── setup-binaries.ps1            # Automated terminal downloader for sing-box.exe & wintun.dll
 ├── src-tauri/                        # Rust Backend & Native Windows Integration
-│   ├── build.rs                      # Auto-stages binaries & embeds admin.manifest
+│   ├── .cargo/
+│   │   └── config.toml               # Cargo sparse registry & network retry settings
+│   ├── embedded/                     # Core binaries folder (populated via `npm run setup:binaries`)
+│   │   ├── .gitkeep                  # Tracked placeholder keeping directory structure in Git
+│   │   ├── sing-box.exe              # [Auto-Downloaded] sing-box v1.14.4 universal proxy engine
+│   │   └── wintun.dll                # [Auto-Downloaded] WireGuard Wintun v0.14.1 kernel driver (x64)
+│   ├── icons/                        # Application & Windows installer icons
+│   ├── build.rs                      # Tracks embedded binaries & embeds admin.manifest
 │   ├── Cargo.toml                    # Rust dependencies & Tauri v1.8 features
-│   ├── tauri.conf.json               # Window, tray, externalBin & NSIS bundle config
-│   ├── admin.manifest                # Windows 10/11 PerMonitorV2 DPI & UAC manifest
+│   ├── tauri.conf.json               # Window, tray, embedded resources & NSIS bundle config
+│   ├── admin.manifest                # Windows 10/11 PerMonitorV2 DPI & UAC requireAdministrator manifest
 │   └── src/
 │       ├── main.rs                   # Entrypoint, crash hook, tray menu, Win11 raw-dylib fix
-│       └── vpn.rs                    # Core lifecycle, embedded wintun, WinINet proxy, WARP & UAC
-├── src/                              # React 18 + TypeScript + Tailwind Frontend
+│       └── vpn.rs                    # Core lifecycle, embedded binaries, WinINet proxy, WARP & UAC
+├── src/                              # React 18 + TypeScript + Tailwind CSS Frontend
 │   ├── components/
 │   │   ├── TitleBar.tsx              # Custom draggable frameless cyberpunk titlebar
 │   │   ├── Sidebar.tsx               # Collapsible left navigation rail
 │   │   ├── HeroConnectionHub.tsx     # Holographic power ring, uptime & status banner
 │   │   ├── LiveTelemetry.tsx         # Real-time upload/download gauges & traffic graph
 │   │   ├── ServerDrawer.tsx          # Row-by-row gateway nodes & line-by-line code inspector
-│   │   ├── SettingsDrawer.tsx        # 2-Card Smart Mode selector (Normal Mode & Cloudflare WARP Mode) & Kill Switch
+│   │   ├── SettingsDrawer.tsx        # 2-Card Smart Mode selector (Normal Mode & AI/WARP Mode)
+│   │   ├── SettingsScreen.tsx        # Dedicated Settings tab (DNS, Ports, Startup, Kill Switch, Reset)
 │   │   ├── LogDrawer.tsx             # Sanitized real-time system & core log console
 │   │   ├── DataHistoryScreen.tsx     # Session history & bandwidth analytics
 │   │   └── ErrorBoundary.tsx         # Resilient UI error boundary
 │   ├── hooks/
 │   │   └── useVpnStorage.ts          # Persistent local storage for profiles, settings & history
 │   ├── utils/
-│   │   ├── configGenerator.ts        # sing-box v1.14.4 config builder (Direct, WARP & Pure TUN)
-│   │   └── linkParser.ts             # VLESS / VMess / Trojan / Shadowsocks / JSON parser
+│   │   ├── configGenerator.ts        # sing-box v1.14.4 config builder (Normal & WARP modes)
+│   │   └── linkParser.ts             # nm://, manja://, VLESS, VMess, Trojan, Shadowsocks & JSON parser
 │   ├── types/
 │   │   └── vpn.ts                    # TypeScript interfaces & mode definitions
 │   ├── App.tsx                       # Central state & StrictMode-safe Tauri IPC listeners
+│   ├── main.tsx                      # React DOM root mount
 │   └── index.css                     # Tailwind CSS & Cyberpunk neon glass styling
-└── package.json                      # Scripts & frontend dependencies
+├── public/                           # Static public assets
+├── .gitignore                        # Excludes node_modules, target, dist & binary executables
+├── package.json                      # Automated setup scripts & frontend dependencies
+├── tailwind.config.js                # Tailwind theme configuration
+├── tsconfig.json                     # TypeScript compiler configuration
+└── vite.config.ts                    # Vite bundler configuration
 ```
 
 ---
 
-## 💻 Installation, Development & Building
+## 💻 Installation, Terminal Setup & Building
 
-### Prerequisites
-1. **Node.js**: v18+ ([nodejs.org](https://nodejs.org/))
-2. **Rust**: Stable `x86_64-pc-windows-msvc` toolchain ([rust-lang.org](https://www.rust-lang.org/))
-3. **Visual Studio C++ Build Tools**: Desktop development with C++ & Windows 10/11 SDK
-4. **Core Binaries**: `sing-box.exe` (v1.14+) and `wintun.dll` in `bin/`
+Because GitHub repositories only store clean source code, heavy packages and pre-compiled native binaries are **not** uploaded to GitHub. After cloning this repository, run the terminal commands below to automatically download and install every required dependency and binary.
 
-### Run in Development Mode
+### 📦 What Gets Downloaded via Terminal (Excluded from GitHub)
+
+| Excluded Path | Description | Terminal Command that Installs It |
+| :--- | :--- | :--- |
+| `node_modules/` | React 18, TypeScript, Vite, Tailwind CSS & `@tauri-apps/cli` packages | `npm install` |
+| `src-tauri/embedded/sing-box.exe` | Official **sing-box v1.14.4** (`windows-amd64`) proxy core binary (~82 MB) | `npm run setup:binaries` |
+| `src-tauri/embedded/wintun.dll` | Official **Wintun v0.14.1** (`amd64`) WireGuard virtual TUN driver | `npm run setup:binaries` |
+| `src-tauri/target/` & Cargo crates | Rust crates (`tauri`, `tokio`, `serde`, etc.) & compiled native binaries | `npm run tauri dev` / `npm run tauri build` |
+| `dist/` | Production-bundled frontend assets | `npm run build` / `npm run tauri build` |
+
+---
+
+### 1️⃣ Install System Prerequisites (First-Time PC Setup)
+
+Make sure the following tools are installed on **Windows 10 / 11 (x64)**. You can install all of them directly from **PowerShell / Windows Terminal** using `winget`:
+
 ```powershell
-# 1. Install dependencies
+# 1. Git
+winget install --id Git.Git -e --source winget
+
+# 2. Node.js LTS (v18 or newer)
+winget install --id OpenJS.NodeJS.LTS -e --source winget
+
+# 3. Rust Toolchain (rustup + Cargo, x86_64-pc-windows-msvc)
+winget install --id Rustlang.Rustup -e --source winget
+
+# 4. Visual Studio 2022 C++ Build Tools & Windows 10/11 SDK (required by Rust & Tauri on Windows)
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+> 💡 *After installing Node.js and Rust for the first time, close and reopen your terminal so `node`, `npm`, `rustc`, and `cargo` are available in your `PATH`.*
+
+---
+
+### 2️⃣ Clone Repository & Download Dependencies / Binaries
+
+Open **PowerShell** (or Windows Terminal) and run:
+
+```powershell
+# 1. Clone the project from GitHub
+git clone https://github.com/Dilshan615/manja_vpn.git
+cd manja_vpn
+
+# 2. Install all Node.js packages + automatically download sing-box.exe & wintun.dll
+npm run setup
+```
+
+*(Alternatively, you can run each step individually)*:
+
+```powershell
+# Install Node.js / frontend dependencies (node_modules/)
 npm install
 
-# 2. Start Vite + Tauri desktop window with hot-reload
+# Download & extract sing-box v1.14.4 + Wintun v0.14.1 into src-tauri/embedded/
+npm run setup:binaries
+```
+
+<details>
+<summary><b>🔧 Optional: Re-download binaries or run PowerShell downloader directly</b></summary>
+
+```powershell
+# Run the PowerShell downloader script directly
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-binaries.ps1
+
+# Force a fresh re-download of sing-box.exe and wintun.dll
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-binaries.ps1 -Force
+```
+
+If you ever wish to download `sing-box.exe` and `wintun.dll` manually via PowerShell without the script:
+
+```powershell
+New-Item -ItemType Directory -Force -Path "src-tauri\embedded" | Out-Null
+
+# Download & extract sing-box v1.14.4 (windows-amd64)
+Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-windows-amd64.zip" -OutFile "sing-box.zip"
+Expand-Archive -Path "sing-box.zip" -DestinationPath "sing-box_tmp" -Force
+Copy-Item "sing-box_tmp\sing-box-1.14.4-windows-amd64\sing-box.exe" "src-tauri\embedded\sing-box.exe" -Force
+Remove-Item "sing-box.zip", "sing-box_tmp" -Recurse -Force
+
+# Download & extract Wintun v0.14.1 (amd64)
+Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun.zip"
+Expand-Archive -Path "wintun.zip" -DestinationPath "wintun_tmp" -Force
+Copy-Item "wintun_tmp\wintun\bin\amd64\wintun.dll" "src-tauri\embedded\wintun.dll" -Force
+Remove-Item "wintun.zip", "wintun_tmp" -Recurse -Force
+```
+</details>
+
+---
+
+### 3️⃣ Run in Development Mode
+
+```powershell
+# Starts Vite dev server + compiles & launches the Tauri desktop app with hot-reload
+# (Automatically verifies src-tauri/embedded/ binaries via `predev` before starting)
 npm run tauri dev
 ```
 
-### Build Production `.exe` & Windows Installer
+---
+
+### 4️⃣ Build Production `.exe` & Windows Setup Installer
+
 ```powershell
-# Compile optimized Rust release binary + NSIS setup installer
+# Compiles optimized frontend + stripped Rust release binary + NSIS Windows installer
+# (Automatically verifies src-tauri/embedded/ binaries via `prebuild` before building)
 npm run tauri build
 ```
 
 Generated release artifacts:
-- **Standalone Portable `.exe`**: `src-tauri/target/release/Manja VPN.exe` (Embedded core + Wintun driver, self-contained standalone executable)
-- **Windows Setup Installer (NSIS)**: `src-tauri/target/release/bundle/nsis/Manja VPN_1.0.0_x64-setup.exe` (Complete Windows installer package)
+- **Standalone Portable `.exe`**: `src-tauri/target/release/Manja VPN.exe` *(Self-contained executable with embedded `sing-box` core & `wintun.dll` driver)*
+- **Windows Setup Installer (NSIS)**: `src-tauri/target/release/bundle/nsis/Manja VPN_1.0.0_x64-setup.exe` *(Complete Windows installer package)*
 
 ---
 
